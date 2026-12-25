@@ -89,6 +89,25 @@ class SameNameAndListTest {
         assertTrue(lines[3].startsWith("\"2026/a;b.jpg\";\"DCIM/Camera/a;b.jpg\";"))
     }
 
+    @Test fun dateilisteEntschaerftFormeln() {
+        val csv = fileListCsv(
+            listOf(
+                entry("Download/=HYPERLINK(\"http://x\",\"y\").jpg", "=HYPERLINK(\"http://x\",\"y\").jpg"),
+                entry("Download/+1+1.jpg", "+1+1.jpg"),
+                entry("Download/-2+3.jpg", "-2+3.jpg"),
+                entry("Download/@SUM(1).jpg", "@SUM(1).jpg"),
+                entry("Download/ =cmd.jpg", " =cmd.jpg"),
+            ),
+            zone,
+        )
+        val lines = csv.removePrefix("${Char(0xFEFF)}").split("\r\n").filter { it.isNotEmpty() }.drop(1)
+        assertEquals(5, lines.size)
+        assertTrue(lines.all { line ->
+            val firstCell = line.substringBefore(';').removePrefix("\"")
+            firstCell.startsWith("'")
+        })
+    }
+
     @Test fun ausschliessenNurBeiGesichertenOriginalen() {
         val index = IndexState(
             listOf(

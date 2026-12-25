@@ -16,7 +16,7 @@ import java.io.Closeable
  * die aktuelle Datei sauber verwerfen und Index und Protokoll noch schreiben, statt von vold
  * beendet zu werden.
  */
-class EjectWatcher(private val context: Context, private val volumeId: String) : Closeable {
+class EjectWatcher(private val context: Context, private val volumeId: String?) : Closeable {
 
     @Volatile
     var ejecting = false
@@ -24,35 +24,41 @@ class EjectWatcher(private val context: Context, private val volumeId: String) :
 
     // Samsung hängt USB-Datenträger unsichtbar ein und schickt dafür keine MEDIA_*-Broadcasts -
     // den Zustandswechsel (z. B. „Sicher entfernen“) meldet dann nur der StorageVolumeCallback
-    private val storage = context.getSystemService(StorageManager::class.java)
-    private val volumeCallback = object : StorageManager.StorageVolumeCallback() {
-        override fun onStateChanged(volume: StorageVolume) {
-            if (volume.uuid.equals(volumeId, ignoreCase = true) && volume.state != Environment.MEDIA_MOUNTED) ejecting = true
+    private val storage = if (volumeId != null) context.getSystemService(StorageManager::class.java) else null
+    private val volumeCallback = if (volumeId != null) {
+        object : StorageManager.StorageVolumeCallback() {
+            override fun onStateChanged(volume: StorageVolume) {
+                if (volume.uuid.equals(volumeId, ignoreCase = true) && volume.state != Environment.MEDIA_MOUNTED) ejecting = true
+            }
         }
-    }
+    } else null
 
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            // intent.data ist der Einhängepunkt, z. B. file:///storage/1234-ABCD oder file:///mnt/media_rw/1234-ABCD
-            val id = intent.data?.path?.trimEnd('/')?.substringAfterLast('/') ?: return
-            if (id.equals(volumeId, ignoreCase = true)) ejecting = true
+    private val receiver = if (volumeId != null) {
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                // intent.data ist der Einhängepunkt, z. B. file:///storage/1234-ABCD oder file:///mnt/media_rw/1234-ABCD
+                val id = intent.data?.path?.trimEnd('/')?.substringAfterLast('/') ?: return
+                if (id.equals(volumeId, ignoreCase = true)) ejecting = true
+            }
         }
-    }
+    } else null
 
     init {
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_MEDIA_EJECT)
-            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
-            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
-            addAction(Intent.ACTION_MEDIA_REMOVED)
-            addDataScheme("file")
+        if (volumeId != null && receiver != null && volumeCallback != null) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_MEDIA_EJECT)
+                addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+                addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+                addAction(Intent.ACTION_MEDIA_REMOVED)
+                addDataScheme("file")
+            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            storage?.registerStorageVolumeCallback(ContextCompat.getMainExecutor(context), volumeCallback)
         }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        storage.registerStorageVolumeCallback(ContextCompat.getMainExecutor(context), volumeCallback)
     }
 
     override fun close() {
-        runCatching { context.unregisterReceiver(receiver) }
-        runCatching { storage.unregisterStorageVolumeCallback(volumeCallback) }
+        receiver?.let { runCatching { context.unregisterReceiver(it) } }
+        volumeCallback?.let { runCatching { storage?.unregisterStorageVolumeCallback(it) } }
     }
 }

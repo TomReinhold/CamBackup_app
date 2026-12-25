@@ -151,7 +151,7 @@
     <string name="photos_quality_smaller">smaller</string>
     <string name="photos_quality_better">better</string>
     <string name="photos_keep_gps">Keep location (GPS)</string>
-    <string name="photos_keep_gps_hint">Capture date and camera data are always kept</string>
+    <string name="photos_keep_gps_hint">Applies to photos and videos; capture date and camera data are always kept</string>
     <string name="videos_subtitle">Re-encoded – this takes time and battery</string>
     <string name="videos_max_resolution">Maximum resolution</string>
     <string name="videos_hevc_hint">About half the size at the same quality; plays fine on current devices</string>
@@ -195,11 +195,13 @@
     <string name="drive_new_volume_title">New storage device detected</string>
     <string name="drive_pick_on">Choose backup folder on %s</string>
     <string name="drive_not_connected">The storage device with the backup folder is not connected. Please plug it in – the app finds it automatically.</string>
-    <string name="drive_connect_hint">Connect a USB stick or an SD card and choose a folder for backing up this phone.</string>
-    <string name="drive_tip">Tip: create a folder on the device (e.g. “Phone backup”) and choose it. If you choose a folder that contains backup folders of several phones, the app finds the right one itself.</string>
+    <string name="drive_connect_hint">Connect a USB stick or SD card, or choose a folder from a connected cloud app (e.g. Nextcloud, Round Sync, WebDAV).</string>
+    <string name="drive_tip">Tip: create a folder for backups (e.g. “Phone backup”) and choose it. Cloud apps appear in the folder picker menu if they support Android folder access.</string>
     <string name="drive_pick">Choose folder</string>
     <string name="drive_pick_other">Choose another folder</string>
     <string name="drive_pick_other_backup">Choose another backup folder</string>
+    <string name="drive_cloud_default">Cloud storage</string>
+    <string name="drive_cloud_space_unknown">Cloud / network folder (free space not reported by provider)</string>
     <string name="drive_free_unknown">Free space: unknown</string>
     <string name="drive_free">%s free</string>
     <string name="drive_of_total">of %s</string>

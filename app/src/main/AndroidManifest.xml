@@ -19,6 +19,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Namen von Cloud-/Netzwerk-Dokumentenanbietern (SAF) ermitteln (Android 11+ Paket-Sichtbarkeit) -->
+    <queries>
+        <intent>
+            <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".CamBackupApp"
         android:allowBackup="false"

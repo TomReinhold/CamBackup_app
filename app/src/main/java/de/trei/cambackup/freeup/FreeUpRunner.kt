@@ -87,10 +87,16 @@ class FreeUpRunner(private val context: Context) {
      * Ersetzen setzt voraus, dass der Nutzer per MediaStore.createWriteRequest zugestimmt hat; fehlt die
      * Zustimmung für eine Datei, bleibt deren Original unverändert.
      */
-    suspend fun run(folderName: String, replace: Boolean, onProgress: (FreeUpProgress) -> Unit): FreeUpSummary {
+    suspend fun run(
+        folderName: String,
+        replace: Boolean,
+        abortReason: () -> Msg? = { null },
+        onProgress: (FreeUpProgress) -> Unit,
+    ): FreeUpSummary {
         val s = settings.current()
         val doReplace = replace && !s.dryRun
         val caller = currentCoroutineContext()
+        val stop = { abortReason() ?: if (!caller.isActive) msg(R.string.abort_cancelled) else null }
         val opened = open(folderName)
         // Nur was alt genug ist – so zählt der Fortschritt dieselben Dateien wie die Übersicht
         val candidates = compressTargets(overviewFor(scanner.scan(s.mediaFolders), opened.index.state, s).candidates, s.minAgeDays, System.currentTimeMillis())
@@ -128,9 +134,10 @@ class FreeUpRunner(private val context: Context) {
         for ((i, c) in candidates.withIndex()) {
             // Die vorige Datei ist fertig – vor dem Warten auf Pause, damit Pausen nicht mitzählen
             if (i > 0) candidates[i - 1].item.let { eta.record(it.isVideo, it.durationMs, SystemClock.elapsedRealtime() - fileStart) }
-            JobControl.waitWhilePaused(JobControl.FREE_UP) { !caller.isActive }
-            if (!caller.isActive) {
-                abort = msg(R.string.abort_cancelled)
+            JobControl.waitWhilePaused(JobControl.FREE_UP) { stop() != null }
+            val stopReason = stop()
+            if (stopReason != null) {
+                abort = stopReason
                 break
             }
             fileStart = SystemClock.elapsedRealtime()
@@ -162,7 +169,7 @@ class FreeUpRunner(private val context: Context) {
                     continue
                 }
                 // Sicherheitsregel: nur ein bitgenau gesichertes Original darf ersetzt werden
-                if (hashOf(item.uri) != c.entry.originalSha256) {
+                if (hashOf(item.uri, stop) != c.entry.originalSha256) {
                     skip(L10n.str(R.string.skip_changed))
                     continue
                 }
@@ -187,14 +194,23 @@ class FreeUpRunner(private val context: Context) {
                             newSha256 = r.sha256,
                             params = r.params,
                         )
-                        // Eine angefangene Datei wird immer zu Ende ersetzt (oder zurückgespielt)
-                        if (doReplace) withContext(NonCancellable) { replaceOne(p, opened.index, dirs) }
+                        if (doReplace) {
+                            // Unmittelbar vor dem Ersetzen auch die Sicherung auf dem Medium per SHA-256
+                            // sowie (bei Videos nach langer Kodierung) das Original auf dem Smartphone prüfen
+                            verifyBeforeReplace(p, c.entry, dirs, stop)
+                            stop()?.let { throw Aborted(it) }
+                            // Eine angefangene Datei wird immer zu Ende ersetzt (oder zurückgespielt)
+                            withContext(NonCancellable) { replaceOne(p, opened.index, dirs) }
+                        }
                         done++
                         saved += p.originalSize - p.newSize
                     }
                 }
             } catch (e: CancellationException) {
                 abort = msg(R.string.abort_cancelled)
+                break
+            } catch (e: Aborted) {
+                abort = e.reason
                 break
             } catch (e: Exception) {
                 if (!opened.deviceDir.exists()) {
@@ -243,6 +259,19 @@ class FreeUpRunner(private val context: Context) {
             IndexCache.get(context).update(opened.index.state)
         }
         return changes.size
+    }
+
+    /**
+     * Sicherheitsprüfung unmittelbar vor dem Ersetzen (noch abbrechbar):
+     * 1. Die Sicherung auf dem Medium liegt vollständig und bitgenau (SHA-256) vor.
+     * 2. Die Originaldatei auf dem Smartphone wurde während der Komprimierung nicht verändert.
+     */
+    private suspend fun verifyBeforeReplace(p: PendingReplacement, entry: IndexEntry, dirs: DirCache, stop: () -> Msg?) {
+        val backup = backupFile(dirs, entry) ?: throw AppError(R.string.err_backup_missing)
+        if (backup.length() != entry.originalSize) throw AppError(R.string.err_backup_incomplete)
+        if (hashDocument(backup, stop) != entry.originalSha256) throw AppError(R.string.err_original_damaged)
+        val uri = Uri.parse(p.uri)
+        if (hashOf(uri, stop) != entry.originalSha256) throw AppError(R.string.err_changed_while_compressing)
     }
 
     private suspend fun replaceOne(p: PendingReplacement, index: BackupIndex, dirs: DirCache) {
@@ -296,8 +325,19 @@ class FreeUpRunner(private val context: Context) {
         runCatching { io.appendText(metadata, "backup_log.txt", line) }
     }
 
-    private suspend fun hashOf(uri: Uri): String =
-        withContext(Dispatchers.IO) { (resolver.openInputStream(originalUri(uri)) ?: throw AppError(R.string.err_unreadable)).use { sha256(it).sha256 } }
+    private suspend fun hashOf(uri: Uri, stop: () -> Msg? = { null }): String =
+        withContext(Dispatchers.IO) {
+            (resolver.openInputStream(originalUri(uri)) ?: throw AppError(R.string.err_unreadable)).use {
+                sha256(it) { stop()?.let { reason -> throw Aborted(reason) } }.sha256
+            }
+        }
+
+    private suspend fun hashDocument(file: DocumentFile, stop: () -> Msg? = { null }): String =
+        withContext(Dispatchers.IO) {
+            (resolver.openInputStream(file.uri) ?: throw AppError(R.string.err_backup_unreadable)).use {
+                sha256(it) { stop()?.let { reason -> throw Aborted(reason) } }.sha256
+            }
+        }
 
     private fun backupFile(dirs: DirCache, entry: IndexEntry): DocumentFile? {
         val sub = entry.backupPath.substringBeforeLast('/', "")
@@ -307,6 +347,8 @@ class FreeUpRunner(private val context: Context) {
 
     private fun backupPresent(dirs: DirCache, entry: IndexEntry): Boolean =
         backupFile(dirs, entry)?.length() == entry.originalSize
+
+    private class Aborted(val reason: Msg) : Exception(reason.en)
 
     private companion object {
         const val LIVE_INTERVAL_MS = 2_000L

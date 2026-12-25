@@ -9,6 +9,8 @@ import de.trei.cambackup.index.IndexEntry
 import de.trei.cambackup.index.IndexState
 import de.trei.cambackup.settings.FolderLayout
 import de.trei.cambackup.storage.DirCache
+import de.trei.cambackup.storage.EXTERNAL_STORAGE_AUTHORITY
+import de.trei.cambackup.storage.SafIo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -64,7 +66,8 @@ data class RelocationResult(val moved: Int, val failures: List<Pair<String, Msg>
 
 /**
  * Verschiebt Sicherungen innerhalb des Mediums in die eingestellte Ordnerstruktur. Der Inhalt
- * bleibt unverändert (Verschieben im Dateisystem, kein Kopieren).
+ * bleibt unverändert (Verschieben im Dateisystem, kein Kopieren; bei Cloud-Anbietern ohne
+ * moveDocument wird per geprüfter Kopie verschoben).
  *
  * Reihenfolge je Datei: verschieben → neuen Indexeintrag schreiben → alten entfernen. Bricht der
  * Lauf dazwischen ab (Medium abgezogen), stellt der nächste Lauf den Index anhand von Name, Größe
@@ -73,6 +76,7 @@ data class RelocationResult(val moved: Int, val failures: List<Pair<String, Msg>
 class Relocator(private val context: Context) {
 
     private val resolver = context.contentResolver
+    private val io = SafIo(resolver)
 
     suspend fun run(
         deviceDir: DocumentFile,
@@ -129,22 +133,55 @@ class Relocator(private val context: Context) {
         val currentFiles = dirs.files(m.currentDir)
         // Gleichnamige Datei im Ziel: neuer Name, der in beiden Ordnern frei ist (nichts wird überschrieben)
         val finalName = uniqueName(m.name) { it in targetFiles || (it != m.name && it in currentFiles) }
-        var file = source
-        if (finalName != m.name) {
-            val renamed = DocumentsContract.renameDocument(resolver, source.uri, finalName)
-                ?: throw AppError(R.string.err_rename_failed, finalName)
-            currentFiles.remove(m.name)
-            file = DocumentFile.fromSingleUri(context, renamed)!!
-            currentFiles[finalName] = file
-        }
-        val target = DocumentsContract.moveDocument(resolver, file.uri, dirs.dir(m.currentDir).uri, dirs.dir(m.targetDir).uri)
-            ?: throw AppError(R.string.err_move_failed, m.targetDir.ifEmpty { "/" })
-        currentFiles.remove(finalName)
-        targetFiles[finalName] = DocumentFile.fromSingleUri(context, target)!!
+        val isExternal = source.uri.authority == EXTERNAL_STORAGE_AUTHORITY
+        val canMove = isExternal || io.supportsFlag(source.uri, DocumentsContract.Document.FLAG_SUPPORTS_MOVE)
+        val canRename = isExternal || io.supportsFlag(source.uri, DocumentsContract.Document.FLAG_SUPPORTS_RENAME)
 
-        index.record(entry.copy(backupPath = joinPath(m.targetDir, finalName)))
-        index.remove(entry)
-        return true
+        if (canMove && (finalName == m.name || canRename)) {
+            var file = source
+            if (finalName != m.name) {
+                val renamed = DocumentsContract.renameDocument(resolver, source.uri, finalName)
+                    ?: throw AppError(R.string.err_rename_failed, finalName)
+                currentFiles.remove(m.name)
+                file = DocumentFile.fromSingleUri(context, renamed)!!
+                currentFiles[finalName] = file
+            }
+            val target = runCatching {
+                DocumentsContract.moveDocument(resolver, file.uri, dirs.dir(m.currentDir).uri, dirs.dir(m.targetDir).uri)
+            }.getOrNull()
+            if (target != null) {
+                currentFiles.remove(finalName)
+                targetFiles[finalName] = DocumentFile.fromSingleUri(context, target)!!
+                index.record(entry.copy(backupPath = joinPath(m.targetDir, finalName)))
+                index.remove(entry)
+                return true
+            }
+            if (isExternal) throw AppError(R.string.err_move_failed, m.targetDir.ifEmpty { "/" })
+        }
+
+        // Fallback für Cloud-Provider ohne moveDocument: geprüft kopieren, Index umhängen, erst dann Quelle löschen
+        val destDir = dirs.dir(m.targetDir)
+        val copiedDoc = io.createFile(destDir, finalName)
+        var indexed = false
+        try {
+            val copy = (resolver.openInputStream(source.uri) ?: throw AppError(R.string.err_backup_unreadable)).use { input ->
+                io.writeSynced(copiedDoc) { out -> copyWithSha256(input, out) }
+            }
+            val check = (resolver.openInputStream(copiedDoc.uri) ?: throw AppError(R.string.err_copy_unreadable)).use { sha256(it) }
+            if (copy.sha256 != entry.originalSha256 || check != copy) {
+                throw AppError(R.string.err_copy_checksum)
+            }
+            targetFiles[finalName] = copiedDoc
+            index.record(entry.copy(backupPath = joinPath(m.targetDir, finalName)))
+            index.remove(entry)
+            indexed = true
+            runCatching { source.delete() }
+            currentFiles.remove(m.name)
+            return true
+        } catch (e: Throwable) {
+            if (!indexed) runCatching { copiedDoc.delete() }
+            throw e
+        }
     }
 
     /**

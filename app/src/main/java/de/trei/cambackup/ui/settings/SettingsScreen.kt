@@ -202,8 +202,7 @@ private fun SettingsHome(
         NavItem(
             R.drawable.ic_image, stringResource(R.string.settings_photos),
             (s.imageMaxEdge?.let { stringResource(R.string.settings_photos_max, it) } ?: stringResource(R.string.settings_photos_original)) +
-                stringResource(R.string.settings_photos_quality, s.jpegQuality) +
-                stringResource(if (s.keepGps) R.string.settings_photos_with_gps else R.string.settings_photos_without_gps),
+                stringResource(R.string.settings_photos_quality, s.jpegQuality),
         ) { open(SettingsPage.PHOTOS) }
         NavItem(
             R.drawable.ic_videocam, stringResource(R.string.settings_videos),
@@ -213,7 +212,8 @@ private fun SettingsHome(
         NavItem(
             R.drawable.ic_schedule, stringResource(R.string.settings_rules),
             (if (s.minAgeDays == 0) stringResource(R.string.settings_rules_now) else stringResource(R.string.settings_rules_from, minAgeLabel(s.minAgeDays))) +
-                stringResource(R.string.settings_rules_min_saving, s.minSavingsPercent),
+                stringResource(R.string.settings_rules_min_saving, s.minSavingsPercent) +
+                stringResource(if (s.keepGps) R.string.settings_photos_with_gps else R.string.settings_photos_without_gps),
             badge = if (s.dryRun) stringResource(R.string.settings_dry_run) else null,
         ) { open(SettingsPage.RULES) }
     }
@@ -626,12 +626,6 @@ private fun ImageSettings(s: CompressionSettings, update: Update) {
             startHint = stringResource(R.string.photos_quality_smaller),
             endHint = stringResource(R.string.photos_quality_better),
         )
-        SwitchSetting(
-            title = stringResource(R.string.photos_keep_gps),
-            description = stringResource(R.string.photos_keep_gps_hint),
-            checked = s.keepGps,
-            onChange = { v -> update { it.copy(keepGps = v) } },
-        )
     }
 }
 
@@ -700,6 +694,12 @@ private fun RulesSettings(s: CompressionSettings, update: Update) {
             onChange = { v -> update { it.copy(minSavingsPercent = v) } },
         )
         Hint(stringResource(R.string.rules_min_saving_hint, s.minSavingsPercent))
+        SwitchSetting(
+            title = stringResource(R.string.photos_keep_gps),
+            description = stringResource(R.string.photos_keep_gps_hint),
+            checked = s.keepGps,
+            onChange = { v -> update { it.copy(keepGps = v) } },
+        )
         SwitchSetting(
             title = stringResource(R.string.settings_dry_run),
             description = stringResource(R.string.rules_dry_run_hint),

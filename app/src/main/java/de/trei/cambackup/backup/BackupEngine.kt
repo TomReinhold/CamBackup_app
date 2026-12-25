@@ -11,6 +11,7 @@ import de.trei.cambackup.media.MediaItem
 import de.trei.cambackup.media.readUri
 import de.trei.cambackup.storage.DeviceRegistry
 import de.trei.cambackup.storage.DirCache
+import de.trei.cambackup.storage.EXTERNAL_STORAGE_AUTHORITY
 import de.trei.cambackup.storage.SafIo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ data class BackupResult(
  * 1. in `Metadata/_incoming` als "<name>.part" schreiben, dabei SHA-256 der Quelle berechnen, fsync
  * 2. Kopie vom Medium zurücklesen und SHA-256 + Größe vergleichen
  * 3. erst dann umbenennen, in den Zielordner verschieben und in den Index eintragen
+ *    (Cloud-Anbieter ohne moveDocument/renameDocument schreiben geprüft direkt in den Zielordner)
  *
  * Wird das Medium während des Kopierens abgezogen, beendet Android die App (vold beendet alle
  * Prozesse mit offenen Dateien auf dem Datenträger). Ein späterer Lauf setzt dann sauber fort:
@@ -81,6 +83,7 @@ class BackupEngine(private val context: Context) {
         onProgress: (BackupProgress) -> Unit,
     ): BackupResult = withContext(Dispatchers.IO) {
         val dirs = DirCache(deviceDir)
+        val caps = capabilitiesOf(deviceDir)
         // Kopieren + Zurücklesen: jede Datei wird zweimal verarbeitet
         val total = plan.bytesToCopy * 2
         var doneBefore = 0L
@@ -100,7 +103,7 @@ class BackupEngine(private val context: Context) {
             }
             try {
                 report(0)
-                when (backupOne(item, dirs, index, targetDir(item), report)) {
+                when (backupOne(item, dirs, index, targetDir(item), caps, report)) {
                     Outcome.COPIED -> { copied++; bytesCopied += item.sizeBytes }
                     Outcome.ADOPTED -> adopted++
                 }
@@ -131,6 +134,18 @@ class BackupEngine(private val context: Context) {
 
     private enum class Outcome { COPIED, ADOPTED }
 
+    private data class ProviderCaps(val canRename: Boolean, val canMove: Boolean)
+
+    private fun capabilitiesOf(deviceDir: DocumentFile): ProviderCaps {
+        if (deviceDir.uri.authority == EXTERNAL_STORAGE_AUTHORITY) return ProviderCaps(canRename = true, canMove = true)
+        val probe = deviceDir.findFile(DeviceRegistry.METADATA_DIR)?.findFile(DeviceRegistry.DEVICE_FILE)
+            ?: return ProviderCaps(canRename = false, canMove = false)
+        return ProviderCaps(
+            canRename = io.supportsFlag(probe.uri, DocumentsContract.Document.FLAG_SUPPORTS_RENAME),
+            canMove = io.supportsFlag(probe.uri, DocumentsContract.Document.FLAG_SUPPORTS_MOVE),
+        )
+    }
+
     private class Aborted(val reason: Msg) : Exception(reason.en)
 
     companion object {
@@ -148,6 +163,7 @@ class BackupEngine(private val context: Context) {
         dirs: DirCache,
         index: BackupIndex,
         subPath: String,
+        caps: ProviderCaps,
         report: (Long) -> Unit,
     ): Outcome {
         val dir = dirs.dir(subPath)
@@ -168,12 +184,17 @@ class BackupEngine(private val context: Context) {
 
         val finalName = uniqueName(item.displayName) { it in files }
 
-        // Im Zwischenordner schreiben und prüfen; im Zielordner landet nur eine geprüfte, vollständige Datei
-        val staging = dirs.dir(STAGING_PATH)
-        staging.findFile("$finalName.part")?.delete()
-        staging.findFile(finalName)?.delete()
-        val part = io.createFile(staging, "$finalName.part")
-        var moved = false
+        // Lokale Medien und vollwertige Provider: im Zwischenordner schreiben, prüfen, umbenennen, verschieben.
+        // Cloud-Provider ohne moveDocument/renameDocument schreiben als .part bzw. direkt geprüft in den Zielordner.
+        val useStaging = caps.canMove && caps.canRename
+        val writeDir = if (useStaging) dirs.dir(STAGING_PATH) else dir
+        val tempName = if (caps.canRename) "$finalName.part" else finalName
+        if (caps.canRename) {
+            writeDir.findFile(tempName)?.delete()
+            if (useStaging) writeDir.findFile(finalName)?.delete()
+        }
+        val part = io.createFile(writeDir, tempName)
+        var committed = false
         try {
             val source = resolver.openInputStream(item.readUri) ?: throw AppError(R.string.err_source_unreadable)
             val copy = source.use { input ->
@@ -183,19 +204,31 @@ class BackupEngine(private val context: Context) {
             if (check != copy) {
                 throw AppError(R.string.err_copy_checksum)
             }
-            if (!part.renameTo(finalName) || part.name != finalName) {
-                throw AppError(R.string.err_rename_failed, finalName)
+            val finalDoc = when {
+                useStaging -> {
+                    if (!part.renameTo(finalName) || part.name != finalName) {
+                        throw AppError(R.string.err_rename_failed, finalName)
+                    }
+                    val target = DocumentsContract.moveDocument(resolver, part.uri, writeDir.uri, dir.uri)
+                        ?: throw AppError(R.string.err_move_failed, subPath)
+                    DocumentFile.fromSingleUri(context, target)!!
+                }
+                caps.canRename -> {
+                    if (!part.renameTo(finalName) || part.name != finalName) {
+                        throw AppError(R.string.err_rename_failed, finalName)
+                    }
+                    part
+                }
+                else -> part
             }
-            val target = DocumentsContract.moveDocument(resolver, part.uri, staging.uri, dir.uri)
-                ?: throw AppError(R.string.err_move_failed, subPath)
-            moved = true
-            files[finalName] = DocumentFile.fromSingleUri(context, target)!!
+            committed = true
+            files[finalName] = finalDoc
             index.record(entryFor(item, copy, joinPath(subPath, finalName)))
             return Outcome.COPIED
         } catch (e: Throwable) {
-            // Unvollständige oder fehlerhafte Kopie nie liegen lassen. Eine bereits verschobene Datei
+            // Unvollständige oder fehlerhafte Kopie nie liegen lassen. Eine bereits fertige Datei
             // bleibt stehen – sie ist geprüft und wird beim nächsten Lauf übernommen.
-            if (!moved) runCatching { part.delete() }
+            if (!committed) runCatching { part.delete() }
             throw e
         }
     }

@@ -49,7 +49,7 @@ class DriveDetector(private val context: Context) {
             drives.activate(claimed.dir.uri)
             return@withContext DetectResult.Activated(claimed, drives.info(claimed.dir.uri).volumeLabel)
         }
-        val known = drives.grantedTrees().map { drives.volumeIdOf(it) }.toSet()
+        val known = drives.grantedTrees().mapNotNull { drives.volumeIdOf(it) }.toSet()
         DetectResult.NotFound(drives.removableVolumes().firstOrNull { it.id !in known })
     }
 }

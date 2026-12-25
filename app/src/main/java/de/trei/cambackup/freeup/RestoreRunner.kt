@@ -110,6 +110,7 @@ class RestoreRunner(private val context: Context) {
         folderUri: String,
         keepOriginal: Boolean,
         only: Set<Long>? = null,
+        abortReason: () -> Msg? = { null },
         onProgress: (done: Int, total: Int, name: String) -> Unit,
     ): RestoreSummary {
         val (dir, index) = openIndex(folderUri)
@@ -120,6 +121,7 @@ class RestoreRunner(private val context: Context) {
         }
         val dirs = DirCache(dir)
         val caller = currentCoroutineContext()
+        val stop = { abortReason() ?: if (!caller.isActive) msg(R.string.abort_cancelled) else null }
 
         return withContext(NonCancellable + Dispatchers.IO) {
             var restored = 0
@@ -127,16 +129,20 @@ class RestoreRunner(private val context: Context) {
             val failures = mutableListOf<Pair<String, Msg>>()
             var abort: Msg? = null
             for ((i, c) in candidates.withIndex()) {
-                JobControl.waitWhilePaused(JobControl.RESTORE) { !caller.isActive }
-                if (!caller.isActive) {
-                    abort = msg(R.string.abort_cancelled)
+                JobControl.waitWhilePaused(JobControl.RESTORE) { stop() != null }
+                val stopReason = stop()
+                if (stopReason != null) {
+                    abort = stopReason
                     break
                 }
                 onProgress(i, candidates.size, c.item.displayName)
                 try {
-                    restoreOne(c, dirs, index, keepOriginal)
+                    restoreOne(c, dirs, index, keepOriginal, stop)
                     restored++
                     added += c.extraBytes
+                } catch (e: Aborted) {
+                    abort = e.reason
+                    break
                 } catch (e: Exception) {
                     if (!dir.exists()) {
                         abort = msg(R.string.abort_disconnected)
@@ -158,7 +164,13 @@ class RestoreRunner(private val context: Context) {
         }
     }
 
-    private suspend fun restoreOne(c: RestoreCandidate, dirs: DirCache, index: BackupIndex, keepOriginal: Boolean) {
+    private suspend fun restoreOne(
+        c: RestoreCandidate,
+        dirs: DirCache,
+        index: BackupIndex,
+        keepOriginal: Boolean,
+        stop: () -> Msg?,
+    ) {
         val entry = c.entry
         val backup = dirs.files(entry.backupPath.substringBeforeLast('/', ""))[entry.backupPath.substringAfterLast('/')]
             ?: throw AppError(R.string.err_original_missing)
@@ -176,9 +188,12 @@ class RestoreRunner(private val context: Context) {
         val staged = File(context.cacheDir, "restore.tmp")
         try {
             val copy = (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_original_unreadable)).use { input ->
-                staged.outputStream().use { out -> copyWithSha256(input, out) {} }
+                staged.outputStream().use { out ->
+                    copyWithSha256(input, out) { stop()?.let { reason -> throw Aborted(reason) } }
+                }
             }
             if (copy.sha256 != entry.originalSha256) throw AppError(R.string.err_original_damaged)
+            stop()?.let { throw Aborted(it) }
 
             // Bis zu zwei Versuche: ein abgebrochener Schreibvorgang wird sofort wiederholt
             var lastError: Exception? = null
@@ -202,4 +217,6 @@ class RestoreRunner(private val context: Context) {
 
     private suspend fun hashOf(uri: Uri): String =
         withContext(Dispatchers.IO) { (resolver.openInputStream(originalUri(uri)) ?: throw AppError(R.string.err_unreadable)).use { sha256(it).sha256 } }
+
+    private class Aborted(val reason: Msg) : Exception(reason.en)
 }

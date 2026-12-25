@@ -9,8 +9,10 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.MdtaMetadataEntry
 import androidx.media3.container.Mp4LocationData
 import androidx.media3.container.Mp4TimestampData
 import androidx.media3.effect.FrameDropEffect
@@ -120,7 +122,8 @@ class VideoShrinker(private val context: Context) {
                 sha256 = out.inputStream().use { sha256(it) }.sha256,
                 params = "${settings.videoCodec.name.lowercase()} ${settings.videoBitrateMbps}M " +
                     (settings.videoMaxShortEdge?.let { "${it}p" } ?: "orig") +
-                    if (settings.videoLimit30Fps) " 30fps" else "",
+                    (if (settings.videoLimit30Fps) " 30fps" else "") +
+                    if (settings.keepGps) "" else " nogps",
             )
         }
     }
@@ -225,7 +228,7 @@ class VideoShrinker(private val context: Context) {
                     transformer = Transformer.Builder(context)
                         .setVideoMimeType(if (settings.videoCodec == VideoCodec.HEVC) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
                         .setEncoderFactory(encoderFactory)
-                        .setMuxerFactory(muxerWithMetadata(info))
+                        .setMuxerFactory(muxerWithMetadata(info, settings.keepGps))
                         .addListener(object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                                 cont.resume(Unit)
@@ -247,29 +250,40 @@ class VideoShrinker(private val context: Context) {
 
     /**
      * Transformer schreibt sonst das aktuelle Datum in die Datei – die Galerie würde das Video
-     * dann unter „heute“ einsortieren. Aufnahmedatum und Ort des Originals werden daher übernommen.
+     * dann unter „heute“ einsortieren. Aufnahmedatum und (sofern [keepGps] aktiv ist) Ort des
+     * Originals werden daher übernommen; ist [keepGps] aus, werden Ortsangaben gezielt entfernt.
      */
-    private fun muxerWithMetadata(info: VideoInfo): InAppMuxer.Factory {
-        val date = parseVideoDate(info.date)
-        val location = parseIso6709(info.location)
-        return InAppMuxer.Factory.Builder()
-            .setMetadataProvider { entries ->
-                if (date != null) {
-                    entries.removeAll { it is Mp4TimestampData }
-                    val seconds = Mp4TimestampData.unixTimeToMp4TimeSeconds(date)
-                    entries.add(Mp4TimestampData(seconds, seconds))
-                }
-                if (location != null) {
-                    entries.removeAll { it is Mp4LocationData }
-                    entries.add(Mp4LocationData(location.first, location.second))
-                }
-            }
+    private fun muxerWithMetadata(info: VideoInfo, keepGps: Boolean): InAppMuxer.Factory =
+        InAppMuxer.Factory.Builder()
+            .setMetadataProvider { entries -> applyVideoMetadata(entries, info, keepGps) }
             .build()
-    }
 
     private companion object {
         /** Erlaubte Abweichung der Dauer (Rundung, Frame-Raster beim Wechsel der Bildrate). */
         const val DURATION_TOLERANCE_MS = 300L
         const val TAG = "VideoShrinker"
+    }
+}
+
+/** Überträgt Aufnahmedatum und – abhängig von [keepGps] – Standort in die MP4-Metadaten des Muxers. */
+@OptIn(UnstableApi::class)
+internal fun applyVideoMetadata(entries: MutableSet<Metadata.Entry>, info: VideoInfo, keepGps: Boolean) {
+    val date = parseVideoDate(info.date)
+    if (date != null) {
+        entries.removeAll { it is Mp4TimestampData }
+        val seconds = Mp4TimestampData.unixTimeToMp4TimeSeconds(date)
+        entries.add(Mp4TimestampData(seconds, seconds))
+    }
+    if (!keepGps) {
+        entries.removeAll {
+            it is Mp4LocationData ||
+                (it is MdtaMetadataEntry && it.key.contains("location", ignoreCase = true))
+        }
+    } else {
+        val location = parseIso6709(info.location)
+        if (location != null) {
+            entries.removeAll { it is Mp4LocationData }
+            entries.add(Mp4LocationData(location.first, location.second))
+        }
     }
 }

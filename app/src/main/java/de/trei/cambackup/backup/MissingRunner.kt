@@ -87,7 +87,11 @@ class MissingRunner(private val context: Context) {
     private val scanner = MediaScanner(resolver)
     private val settings = SettingsRepository(context)
 
-    suspend fun apply(decisions: MissingDecisions, onProgress: (done: Int, total: Int, name: String) -> Unit): MissingSummary {
+    suspend fun apply(
+        decisions: MissingDecisions,
+        abortReason: () -> Msg? = { null },
+        onProgress: (done: Int, total: Int, name: String) -> Unit,
+    ): MissingSummary {
         val deviceDir = withContext(Dispatchers.IO) { drives.requireFolder(decisions.deviceFolder) }
         val metadata = withContext(Dispatchers.IO) { deviceDir.findFile(DeviceRegistry.METADATA_DIR) }
             ?: throw AppError(R.string.err_no_metadata)
@@ -98,6 +102,7 @@ class MissingRunner(private val context: Context) {
         val missing = findMissing(scanner.scan(folders), index.state, folders).associateBy { it.phonePath }
         val dirs = DirCache(deviceDir)
         val caller = currentCoroutineContext()
+        val stop = { abortReason() ?: if (!caller.isActive) msg(R.string.abort_cancelled) else null }
 
         return withContext(NonCancellable + Dispatchers.IO) {
             var restored = 0
@@ -106,9 +111,10 @@ class MissingRunner(private val context: Context) {
             var abort: Msg? = null
             val todo = decisions.actions.entries.toList()
             for ((i, decision) in todo.withIndex()) {
-                JobControl.waitWhilePaused(JobControl.MISSING) { !caller.isActive }
-                if (!caller.isActive) {
-                    abort = msg(R.string.abort_cancelled)
+                JobControl.waitWhilePaused(JobControl.MISSING) { stop() != null }
+                val stopReason = stop()
+                if (stopReason != null) {
+                    abort = stopReason
                     break
                 }
                 val item = missing[decision.key] ?: continue
@@ -116,7 +122,7 @@ class MissingRunner(private val context: Context) {
                 try {
                     when (decision.value) {
                         MissingAction.RESTORE -> {
-                            restore(item.latest, dirs, index)
+                            restore(item.latest, dirs, index, stop)
                             restored++
                         }
                         MissingAction.DELETE_BACKUP -> {
@@ -129,6 +135,9 @@ class MissingRunner(private val context: Context) {
                             deleted++
                         }
                     }
+                } catch (e: Aborted) {
+                    abort = e.reason
+                    break
                 } catch (e: Exception) {
                     if (!deviceDir.exists()) {
                         abort = msg(R.string.abort_disconnected)
@@ -151,7 +160,7 @@ class MissingRunner(private val context: Context) {
     }
 
     /** Kopiert das Original zurück in seinen Ordner auf dem Smartphone. */
-    private suspend fun restore(entry: IndexEntry, dirs: DirCache, index: BackupIndex) {
+    private suspend fun restore(entry: IndexEntry, dirs: DirCache, index: BackupIndex, stop: () -> Msg?) {
         val backup = backupFile(dirs, entry) ?: throw AppError(R.string.err_backup_missing)
         val isVideo = entry.mimeType.startsWith("video/")
         val values = ContentValues().apply {
@@ -166,7 +175,9 @@ class MissingRunner(private val context: Context) {
             ?: throw AppError(R.string.err_create_on_phone)
         try {
             io.writeSynced(uri, entry.phonePath) { out ->
-                (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_backup_unreadable)).use { it.copyTo(out, 1 shl 20) }
+                (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_backup_unreadable)).use {
+                    copyWithSha256(it, out) { stop()?.let { reason -> throw Aborted(reason) } }
+                }
             }
             val hash = (resolver.openInputStream(originalUri(uri)) ?: throw AppError(R.string.err_unreadable)).use { sha256(it).sha256 }
             if (hash != entry.originalSha256) throw AppError(R.string.err_checksum_after_restore)
@@ -182,6 +193,8 @@ class MissingRunner(private val context: Context) {
         // Auf dem Smartphone liegt jetzt wieder das Original in voller Qualität
         index.record(entry.asVerifiedOnly().copy(phonePath = folderOf(entry.phonePath) + actualName))
     }
+
+    private class Aborted(val reason: Msg) : Exception(reason.en)
 
     companion object {
         /** Sicherungsdatei eines Eintrags auf dem Medium (auch für Vorschaubilder in der Oberfläche). */

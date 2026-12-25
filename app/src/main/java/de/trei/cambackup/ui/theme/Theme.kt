@@ -27,15 +27,23 @@ import de.trei.cambackup.R
  * Farben vom Hintergrundbild, damit die App überall gleich aussieht – hell und dunkel.
  */
 
-/** Farben, die Material 3 nicht kennt: Streifen, Aufkleber-Rand und -Schatten, Helm-Gelb. */
+/** Farben, die Material 3 nicht kennt: Streifen, Aufkleber-Rand und -Schatten, Helm-Gelb, HUD-Raster. */
 @Immutable
 data class SiteColors(
     /** Zweite Farbe der Warnstreifen (die erste ist primary). */
     val stripe: Color,
-    /** Rand und versetzter Schatten der Aufkleber-Karten und -Knöpfe. */
+    /** Rand der Aufkleber-Karten. */
     val stickerEdge: Color,
+    /** Versetzter Schatten der Aufkleber-Karten und -Knöpfe (im Dark Mode tiefes Kupfer statt Hellorange). */
+    val stickerShadow: Color,
+    /** Dunkle Kontrast-Kontur um orange/gelb gefüllte Knöpfe und Badges, damit Füllung und Schatten scharf getrennt bleiben. */
+    val stickerContrast: Color,
     /** Fläche hinter dem runden Symbol oben auf einer Schritt-Karte. */
     val band: Color,
+    /** Dezentes Punkt-Raster im Kopfbereich der Schritt-Karten. */
+    val dotMatrix: Color,
+    /** Leuchtende Status-LED für verbundene Medien/Cloud. */
+    val ledOnline: Color,
     val yellow: Color,
     val onYellow: Color,
 )
@@ -48,7 +56,11 @@ private val Paper = Color(0xFFFFF3E3)
 private val LightSite = SiteColors(
     stripe = Ink,
     stickerEdge = Ink,
+    stickerShadow = Ink,
+    stickerContrast = Ink,
     band = Color(0xFFFFE2C7),
+    dotMatrix = Ink.copy(alpha = 0.09f),
+    ledOnline = Color(0xFF22C55E),
     yellow = Color(0xFFFFC531),
     onYellow = Ink,
 )
@@ -56,7 +68,11 @@ private val LightSite = SiteColors(
 private val DarkSite = SiteColors(
     stripe = Night,
     stickerEdge = Color(0xFFFF8A33),
-    band = Color(0xFF2E261E),
+    stickerShadow = Color(0xFF6E3208),
+    stickerContrast = Night,
+    band = Color(0xFF282018),
+    dotMatrix = Color(0xFFFF8A33).copy(alpha = 0.11f),
+    ledOnline = Color(0xFF4ADE80),
     yellow = Color(0xFFFFC531),
     onYellow = Night,
 )

@@ -87,10 +87,11 @@ fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()
     val ready = state as? DriveState.Ready
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         FeatureCard(
-            icon = R.drawable.ic_usb,
+            icon = if (ready?.info?.isCloud == true) R.drawable.ic_cloud_upload else R.drawable.ic_usb,
             title = ready?.record?.displayName ?: stringResource(R.string.drive_title),
             subtitle = ready?.info?.let { i ->
-                i.volumeLabel + (i.space?.let { " · " + stringResource(R.string.drive_free, formatBytes(it.freeBytes)) } ?: "")
+                val base = if (i.isCloud && i.path.isNotEmpty()) "${i.volumeLabel} / ${i.path}" else i.volumeLabel
+                base + (i.space?.let { " · " + stringResource(R.string.drive_free, formatBytes(it.freeBytes)) } ?: "")
             },
             compact = ready != null,
             trailing = if (ready != null) {
@@ -130,7 +131,9 @@ fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (volume == null) OutlinedButton(onClick = { pickTree.launch(null) }) { Text(stringResource(R.string.drive_pick)) }
+                    OutlinedButton(onClick = { pickTree.launch(null) }) {
+                        Text(stringResource(if (volume == null) R.string.drive_pick else R.string.drive_pick_other))
+                    }
                 }
 
                 is DriveState.Error -> {
@@ -156,7 +159,10 @@ fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()
 @Composable
 private fun DriveDetails(info: DriveInfo) {
     val space = info.space ?: run {
-        Text(stringResource(R.string.drive_free_unknown), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            stringResource(if (info.isCloud) R.string.drive_cloud_space_unknown else R.string.drive_free_unknown),
+            style = MaterialTheme.typography.bodyMedium,
+        )
         return
     }
     StackedBar(listOf(BarSegment(space.totalBytes - space.freeBytes, MaterialTheme.colorScheme.primary)), height = 8, total = space.totalBytes)

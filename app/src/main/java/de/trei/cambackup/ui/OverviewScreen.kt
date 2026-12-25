@@ -61,6 +61,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.util.lerp
+import de.trei.cambackup.ui.theme.LocalSiteColors
+import kotlin.math.absoluteValue
+
 /** Die drei Schritte der Übersicht. */
 private enum class Step { BACKUP, FREE_UP, DONE }
 
@@ -81,6 +89,9 @@ fun OverviewScreen(library: LibraryViewModel, contentPadding: PaddingValues) {
     val backupResult by backupVm.result.collectAsStateWithLifecycle()
     val freeUp by freeUpVm.state.collectAsStateWithLifecycle()
     val freeUpResult by freeUpVm.result.collectAsStateWithLifecycle()
+    val backupPaused by backupVm.backupPaused.collectAsStateWithLifecycle()
+    val missingPaused by backupVm.missingPaused.collectAsStateWithLifecycle()
+    val freeUpPaused by freeUpVm.paused.collectAsStateWithLifecycle()
 
     LibraryGate(state, library::refresh, contentPadding) { loaded ->
         val ready = drive as? DriveState.Ready
@@ -118,6 +129,12 @@ fun OverviewScreen(library: LibraryViewModel, contentPadding: PaddingValues) {
         LaunchedEffect(auto) { pager.animateScrollToPage(auto.ordinal) }
         val goTo = { step: Step -> scope.launch { pager.animateScrollToPage(step.ordinal) }; Unit }
 
+        val stepRunning = when (Step.entries[pager.currentPage]) {
+            Step.BACKUP -> (backup is BackupState.Running && !backupPaused) || (backup is BackupState.ApplyingMissing && !missingPaused)
+            Step.FREE_UP -> freeUp is FreeUpState.Working && !freeUpPaused
+            Step.DONE -> false
+        }
+
         Column(
             Modifier
                 .fillMaxSize()
@@ -135,15 +152,28 @@ fun OverviewScreen(library: LibraryViewModel, contentPadding: PaddingValues) {
                 done = Step.entries.filter { it.ordinal < auto.ordinal }.map { it.ordinal }.toSet(),
                 onSelect = { i -> if (folder != null) goTo(Step.entries[i]) },
                 modifier = side,
+                running = stepRunning,
             )
             if (folder == null) {
                 // Noch kein Backup-Ordner: die Karte zum Einrichten ist der erste Schritt
                 DriveSection(side)
             } else {
-                // Wischen nach links/rechts wechselt die Karte; die Seiten reichen bis an den Rand,
-                // damit der Sticker-Schatten nicht abgeschnitten wird
+                // Wischen nach links/rechts wechselt die Karte mit sanftem Scale-, Alpha- und Symbol-Parallax
                 HorizontalPager(pager, verticalAlignment = Alignment.Top) { page ->
-                    Box(side.padding(bottom = 8.dp)) {
+                    val pageOffset = ((pager.currentPage - page) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                    val fraction = 1f - pageOffset.absoluteValue
+                    val parallaxPx = pageOffset * 44f
+                    Box(
+                        side
+                            .padding(bottom = 8.dp)
+                            .graphicsLayer {
+                                val scale = lerp(0.94f, 1f, fraction)
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = lerp(0.68f, 1f, fraction)
+                                translationY = lerp(10.dp.toPx(), 0f, fraction)
+                            },
+                    ) {
                         when (Step.entries[page]) {
                             Step.BACKUP -> BackupPanel(
                                 folderUri = folder,
@@ -152,9 +182,14 @@ fun OverviewScreen(library: LibraryViewModel, contentPadding: PaddingValues) {
                                     library.refresh()
                                 },
                                 onNext = { goTo(Step.FREE_UP) },
+                                iconParallaxPx = parallaxPx,
                             )
-                            Step.FREE_UP -> FreeUpPanel(folderUri = folder, onFinished = library::refresh)
-                            Step.DONE -> SummaryCard(loaded.stats, allDone = auto == Step.DONE)
+                            Step.FREE_UP -> FreeUpPanel(
+                                folderUri = folder,
+                                onFinished = library::refresh,
+                                iconParallaxPx = parallaxPx,
+                            )
+                            Step.DONE -> SummaryCard(loaded.stats, allDone = auto == Step.DONE, iconParallaxPx = parallaxPx)
                         }
                     }
                 }
@@ -170,12 +205,15 @@ fun OverviewScreen(library: LibraryViewModel, contentPadding: PaddingValues) {
 
 /** Schritt 3: Zusammenfassung – gelb mit „Alles erledigt!“, sobald gesichert und verkleinert ist. */
 @Composable
-private fun SummaryCard(s: LibraryStats, allDone: Boolean) {
+private fun SummaryCard(s: LibraryStats, allDone: Boolean, iconParallaxPx: Float = 0f) {
     FeatureCard(
         icon = R.drawable.ic_step_done,
         title = stringResource(if (allDone) R.string.done_title else R.string.summary_title),
         subtitle = stringResource(if (allDone) R.string.done_subtitle else R.string.summary_subtitle),
         done = allDone,
+        stepCode = "03 // SUMMARY",
+        statusBadge = if (allDone) "ALL CLEAR ✓" else "STATUS",
+        iconParallaxPx = iconParallaxPx,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(formatBytes(s.savedBytes), stringResource(R.string.done_freed), Modifier.weight(1f))
@@ -184,16 +222,25 @@ private fun SummaryCard(s: LibraryStats, allDone: Boolean) {
     }
 }
 
-/** Kleine Kachel mit großer Zahl. */
+/** Kleine Kachel mit großer tabularer Kennzahl und angeschrägter Industriekante. */
 @Composable
 fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
+    val shape = CutCornerShape(topStart = 12.dp, topEnd = 6.dp, bottomEnd = 12.dp, bottomStart = 6.dp)
+    val site = LocalSiteColors.current
     Column(
         modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.background)
+            .border(1.2.dp, site.stickerEdge.copy(alpha = 0.35f), shape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text(value, style = MaterialTheme.typography.titleLarge)
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
+        )
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

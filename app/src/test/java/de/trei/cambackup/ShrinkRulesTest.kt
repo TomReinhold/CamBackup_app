@@ -87,6 +87,44 @@ class ShrinkRulesTest {
         assertEquals(listOf("DateTimeOriginal", "Make", "GPSLatitude", "GPSVersionID"), tagsToCopy(all, keepGps = true))
         assertEquals(listOf("DateTimeOriginal", "Make"), tagsToCopy(all, keepGps = false))
     }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun videoMetadataRespectsKeepGps() {
+        assertTrue(CompressionSettings().keepGps)
+        val info = de.trei.cambackup.compress.VideoInfo(
+            width = 1920, height = 1080, rotation = 0, durationMs = 5_000,
+            hasAudio = true, isHdr = false,
+            date = "20240501T123456.000Z",
+            location = "+52.5200+013.4050/",
+        )
+        val keepEntries = linkedSetOf<androidx.media3.common.Metadata.Entry>(
+            androidx.media3.container.Mp4LocationData(1f, 2f),
+            androidx.media3.container.MdtaMetadataEntry(
+                "com.android.version", "15".toByteArray(), androidx.media3.container.MdtaMetadataEntry.TYPE_INDICATOR_STRING,
+            ),
+        )
+        de.trei.cambackup.compress.applyVideoMetadata(keepEntries, info, keepGps = true)
+        val loc = keepEntries.filterIsInstance<androidx.media3.container.Mp4LocationData>().single()
+        assertEquals(52.52f, loc.latitude, 0.001f)
+        assertEquals(13.405f, loc.longitude, 0.001f)
+        assertEquals(1, keepEntries.filterIsInstance<androidx.media3.container.Mp4TimestampData>().size)
+
+        val stripEntries = linkedSetOf<androidx.media3.common.Metadata.Entry>(
+            androidx.media3.container.Mp4LocationData(52.52f, 13.405f),
+            androidx.media3.container.MdtaMetadataEntry(
+                "com.apple.quicktime.location.ISO6709", "+52.52+013.40/".toByteArray(),
+                androidx.media3.container.MdtaMetadataEntry.TYPE_INDICATOR_STRING,
+            ),
+            androidx.media3.container.MdtaMetadataEntry(
+                "com.android.version", "15".toByteArray(), androidx.media3.container.MdtaMetadataEntry.TYPE_INDICATOR_STRING,
+            ),
+        )
+        de.trei.cambackup.compress.applyVideoMetadata(stripEntries, info, keepGps = false)
+        assertTrue(stripEntries.filterIsInstance<androidx.media3.container.Mp4LocationData>().isEmpty())
+        assertTrue(stripEntries.filterIsInstance<androidx.media3.container.MdtaMetadataEntry>().none { it.key.contains("location", ignoreCase = true) })
+        assertEquals(1, stripEntries.filterIsInstance<androidx.media3.container.MdtaMetadataEntry>().size)
+        assertEquals(1, stripEntries.filterIsInstance<androidx.media3.container.Mp4TimestampData>().size)
+    }
 }
 
 class AgeCutoffTest {

@@ -2,8 +2,11 @@ package de.trei.cambackup.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import de.trei.cambackup.R
 import de.trei.cambackup.ui.theme.LocalSiteColors
 import androidx.compose.ui.unit.dp
@@ -66,13 +70,33 @@ fun FeatureCard(
     trailing: @Composable (() -> Unit)? = null,
     compact: Boolean = false,
     done: Boolean = false,
+    stepCode: String? = null,
+    statusBadge: String? = null,
+    running: Boolean = false,
+    iconParallaxPx: Float = 0f,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     StickerCard(modifier) {
         Column {
-            if (!compact) SymbolBand(icon, done = done)
+            if (!compact) {
+                SymbolBand(
+                    icon = icon,
+                    done = done,
+                    stepCode = stepCode,
+                    statusBadge = statusBadge,
+                    running = running,
+                    iconParallaxPx = iconParallaxPx,
+                )
+            }
             Column(
-                Modifier.padding(if (compact) 16.dp else 20.dp).animateContentSize(),
+                Modifier
+                    .padding(if (compact) 16.dp else 20.dp)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -96,6 +120,33 @@ fun FeatureCard(
                 content()
             }
         }
+    }
+}
+
+/** Kompakte Monospace-Telemetriezeile unter dem Fortschrittsring (z. B. Datei- und Byte-Fortschritt). */
+@Composable
+fun TelemetryStrip(left: String, right: String, modifier: Modifier = Modifier) {
+    val site = LocalSiteColors.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.background)
+            .border(1.dp, site.stickerEdge.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            left,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            right,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

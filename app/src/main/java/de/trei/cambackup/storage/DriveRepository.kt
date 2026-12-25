@@ -20,15 +20,17 @@ data class DriveSpace(val freeBytes: Long, val totalBytes: Long)
 
 data class DriveInfo(
     val folderUri: Uri,
-    /** Name des Datenträgers, z. B. "SanDisk USB-Laufwerk". */
+    /** Name des Datenträgers bzw. Cloud-Anbieters, z. B. "SanDisk USB-Laufwerk" oder "Nextcloud". */
     val volumeLabel: String,
-    /** Pfad des Backup-Ordners auf dem Datenträger, z. B. "Backups/Pixel". */
+    /** Pfad des Backup-Ordners auf dem Datenträger bzw. Ordnername beim Cloud-Anbieter. */
     val path: String,
     /** true, wenn der Ordner im internen Speicher des Smartphones liegt. */
     val isInternal: Boolean,
     val space: DriveSpace?,
     /** Dateisystem (z. B. "vfat", "exfat"), falls ermittelbar. */
     val fsType: String?,
+    /** true, wenn der Ordner über einen externen Dokumentenanbieter (z. B. Cloud/Netzwerk) liegt. */
+    val isCloud: Boolean = false,
 )
 
 /** Ein eingehängter Wechseldatenträger (USB-Stick, SD-Karte). */
@@ -37,7 +39,7 @@ data class RemovableVolume(val id: String, val label: String) {
     val pickerStart: Uri get() = DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "$id:")
 }
 
-private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+internal const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
 
 /**
  * Verwaltet den Backup-Ordner dieses Smartphones auf dem Speichermedium. Zugriffsrechte auf alle
@@ -103,29 +105,51 @@ class DriveRepository(private val context: Context) {
             .filter { it.isRemovable && it.state == android.os.Environment.MEDIA_MOUNTED && it.uuid != null }
             .map { RemovableVolume(it.uuid!!, it.getDescription(context)) }
 
-    fun volumeIdOf(uri: Uri): String = documentIdOf(uri).substringBefore(':')
+    /** Volume-ID lokaler Datenträger (USB/SD/intern), oder null bei Cloud-/Netzwerk-Dokumentenanbietern. */
+    fun volumeIdOf(uri: Uri): String? =
+        if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) documentIdOf(uri).substringBefore(':') else null
 
     /** Gehört der eingehängte Pfad (z. B. "/storage/1234-ABCD") zum Medium des aktiven Backup-Ordners? */
     fun isActiveVolume(mountPath: String?): Boolean {
-        val folder = activeFolder ?: return false
-        return mountPath?.trimEnd('/')?.substringAfterLast('/').equals(volumeIdOf(folder), ignoreCase = true)
+        val vol = activeFolder?.let(::volumeIdOf) ?: return false
+        return mountPath?.trimEnd('/')?.substringAfterLast('/').equals(vol, ignoreCase = true)
     }
 
     fun info(folderUri: Uri): DriveInfo {
+        val isExternal = folderUri.authority == EXTERNAL_STORAGE_AUTHORITY
         val docId = documentIdOf(folderUri) // z. B. "1234-ABCD:Backups/Pixel"
-        val volumeId = docId.substringBefore(':')
-        val volume = volumeById(volumeId)
-        val space = volume?.directory?.let {
-            runCatching { StatFs(it.path).let { s -> DriveSpace(s.availableBytes, s.totalBytes) } }.getOrNull()
-        } ?: fileSpace(folderUri)
+        val volumeId = if (isExternal) docId.substringBefore(':') else ""
+        val volume = if (isExternal) volumeById(volumeId) else null
+        val space = if (isExternal) {
+            volume?.directory?.let {
+                runCatching { StatFs(it.path).let { s -> DriveSpace(s.availableBytes, s.totalBytes) } }.getOrNull()
+            } ?: fileSpace(folderUri)
+        } else {
+            null
+        }
         return DriveInfo(
             folderUri = folderUri,
-            volumeLabel = volume?.getDescription(context) ?: volumeId,
-            path = docId.substringAfter(':', ""),
-            isInternal = folderUri.authority == EXTERNAL_STORAGE_AUTHORITY && (volumeId == "primary" || volume?.isPrimary == true),
+            volumeLabel = if (isExternal) volume?.getDescription(context) ?: volumeId else providerLabel(folderUri.authority),
+            path = if (isExternal) {
+                docId.substringAfter(':', "")
+            } else {
+                runCatching { DocumentFile.fromTreeUri(context, folderUri)?.name }.getOrNull().orEmpty()
+            },
+            isInternal = isExternal && (volumeId == "primary" || volume?.isPrimary == true),
             space = space,
-            fsType = if (volume?.isPrimary == false) readFsType(volumeId) else null,
+            fsType = if (isExternal && volume?.isPrimary == false) readFsType(volumeId) else null,
+            isCloud = !isExternal,
         )
+    }
+
+    /** Lesbarer Name eines SAF-Dokumentenanbieters (z. B. "Nextcloud", "Round Sync"). */
+    private fun providerLabel(authority: String?): String {
+        if (authority.isNullOrBlank()) return L10n.str(R.string.drive_cloud_default)
+        val pm = context.packageManager
+        val info = runCatching { pm.resolveContentProvider(authority, 0) }.getOrNull()
+        val label = info?.let { runCatching { it.loadLabel(pm).toString() }.getOrNull() }?.takeIf { it.isNotBlank() }
+        val appLabel = info?.applicationInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }?.takeIf { it.isNotBlank() }
+        return label ?: appLabel ?: authority
     }
 
     private fun volumeById(volumeId: String): StorageVolume? =

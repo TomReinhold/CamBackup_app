@@ -47,9 +47,27 @@ import de.trei.cambackup.ui.components.StickerButton
 import de.trei.cambackup.util.fileCount
 import de.trei.cambackup.util.formatBytes
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.unit.dp
+import de.trei.cambackup.ui.components.TelemetryStrip
+
 /** Speicher freigeben: nach Zustimmung verkleinern und sofort ersetzen – oder im Probelauf nur rechnen. */
 @Composable
-fun FreeUpPanel(folderUri: String, onFinished: () -> Unit, vm: FreeUpViewModel = viewModel()) {
+fun FreeUpPanel(
+    folderUri: String,
+    onFinished: () -> Unit,
+    iconParallaxPx: Float = 0f,
+    vm: FreeUpViewModel = viewModel(),
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     val probeCount by vm.probeCount.collectAsStateWithLifecycle()
     val paused by vm.paused.collectAsStateWithLifecycle()
@@ -88,63 +106,91 @@ fun FreeUpPanel(folderUri: String, onFinished: () -> Unit, vm: FreeUpViewModel =
         }
     }
 
+    val isWorkingActive = state is FreeUpState.Working && !paused
+
     FeatureCard(
         icon = R.drawable.ic_step_compress,
         title = stringResource(R.string.freeup_title),
         subtitle = stringResource(R.string.freeup_subtitle),
+        stepCode = "02 // COMPRESS",
+        statusBadge = if (isWorkingActive) "ACTIVE ●" else "HEVC · JPEG",
+        running = isWorkingActive,
+        iconParallaxPx = iconParallaxPx,
     ) {
         if (state !is FreeUpState.Working) result?.let { SummaryView(it) }
-        when (val s = state) {
-            FreeUpState.Loading -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                JobControls(paused = false, onPause = null, onCancel = vm::cancelLoad)
-            }
-
-            is FreeUpState.Overview -> OverviewView(
-                o = s.overview,
-                dryRun = s.dryRun,
-                minAgeDays = s.minAgeDays,
-                probeCount = probeCount,
-                onDeleteProbes = vm::deleteProbes,
-                onStart = {
-                    if (s.dryRun) {
-                        vm.dryRun(folderUri)
-                    } else {
-                        scope.launch {
-                            val chunks = vm.writeChunks(s.overview, s.minAgeDays)
-                            // Zustimmung schon vorhanden (z. B. nach einem Abbruch): gleich los
-                            if (chunks.isEmpty()) vm.compress(folderUri) else pending = chunks
-                        }
+        AnimatedContent(
+            targetState = state,
+            contentKey = { it::class },
+            transitionSpec = {
+                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.97f, animationSpec = tween(260, easing = FastOutSlowInEasing)))
+                    .togetherWith(fadeOut(tween(180, easing = FastOutSlowInEasing)))
+                    .using(SizeTransform(clip = false))
+            },
+            label = "freeUpState",
+        ) { s ->
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (s) {
+                    FreeUpState.Loading -> {
+                        HazardProgressBar(null, Modifier.fillMaxWidth(), running = true)
+                        JobControls(paused = false, onPause = null, onCancel = vm::cancelLoad)
                     }
-                },
-            )
 
-            is FreeUpState.Working -> {
-                val p = s.progress
-                Text(
-                    (if (paused) stringResource(R.string.paused_prefix) else "") + when {
-                        p == null -> stringResource(if (s.replacing) R.string.freeup_starting else R.string.freeup_dry_starting)
-                        s.replacing -> stringResource(R.string.freeup_progress, p.done + 1, p.total)
-                        else -> stringResource(R.string.freeup_dry_progress, p.done + 1, p.total)
-                    },
-                )
-                val fraction = if (p == null || p.total == 0) null else p.done.toFloat() / p.total
-                // Ein Fortschritt reicht: der Ring, sobald die Zahl der Dateien bekannt ist, vorher der Balken
-                if (fraction != null) {
-                    JobRing(fraction, caption = p?.remainingSeconds?.takeIf { it >= 0 }?.let { formatRemaining(it) } ?: stringResource(R.string.backup_eta_pending))
-                } else {
-                    HazardProgressBar(null, Modifier.fillMaxWidth())
+                    is FreeUpState.Overview -> OverviewView(
+                        o = s.overview,
+                        dryRun = s.dryRun,
+                        minAgeDays = s.minAgeDays,
+                        probeCount = probeCount,
+                        onDeleteProbes = vm::deleteProbes,
+                        onStart = {
+                            if (s.dryRun) {
+                                vm.dryRun(folderUri)
+                            } else {
+                                scope.launch {
+                                    val chunks = vm.writeChunks(s.overview, s.minAgeDays)
+                                    // Zustimmung schon vorhanden (z. B. nach einem Abbruch): gleich los
+                                    if (chunks.isEmpty()) vm.compress(folderUri) else pending = chunks
+                                }
+                            }
+                        },
+                    )
+
+                    is FreeUpState.Working -> {
+                        val p = s.progress
+                        Text(
+                            (if (paused) stringResource(R.string.paused_prefix) else "") + when {
+                                p == null -> stringResource(if (s.replacing) R.string.freeup_starting else R.string.freeup_dry_starting)
+                                s.replacing -> stringResource(R.string.freeup_progress, p.done + 1, p.total)
+                                else -> stringResource(R.string.freeup_dry_progress, p.done + 1, p.total)
+                            },
+                        )
+                        val fraction = if (p == null || p.total == 0) null else p.done.toFloat() / p.total
+                        // Ein Fortschritt reicht: der Ring, sobald die Zahl der Dateien bekannt ist, vorher der Balken
+                        if (fraction != null) {
+                            JobRing(
+                                fraction = fraction,
+                                caption = p?.remainingSeconds?.takeIf { it >= 0 }?.let { formatRemaining(it) } ?: stringResource(R.string.backup_eta_pending),
+                                running = !paused,
+                                badge = if (s.replacing) "VERIFY ✓" else "DRY RUN",
+                            )
+                            if (p != null && p.currentName.isNotEmpty()) {
+                                TelemetryStrip(left = "${p.done + 1} / ${p.total}", right = p.currentName.take(22))
+                            }
+                        } else {
+                            HazardProgressBar(null, Modifier.fillMaxWidth(), running = !paused)
+                        }
+                        Banner(
+                            stringResource(if (s.replacing) R.string.freeup_running_info else R.string.freeup_dry_running_info),
+                            title = stringResource(if (s.replacing) R.string.dont_unplug else R.string.freeup_dry_running_title),
+                        )
+                        JobControls(paused, vm::setPaused, vm::cancel)
+                    }
+
+                    is FreeUpState.Error -> {
+                        Banner(stringResource(R.string.error_prefix, s.message), BannerTone.ERROR)
+                        Button(onClick = { vm.load(folderUri) }) { Text(stringResource(R.string.action_retry)) }
+                    }
                 }
-                Banner(
-                    stringResource(if (s.replacing) R.string.freeup_running_info else R.string.freeup_dry_running_info),
-                    title = stringResource(if (s.replacing) R.string.dont_unplug else R.string.freeup_dry_running_title),
-                )
-                JobControls(paused, vm::setPaused, vm::cancel)
-            }
-
-            is FreeUpState.Error -> {
-                Banner(stringResource(R.string.error_prefix, s.message), BannerTone.ERROR)
-                Button(onClick = { vm.load(folderUri) }) { Text(stringResource(R.string.action_retry)) }
             }
         }
     }

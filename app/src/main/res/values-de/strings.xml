@@ -148,7 +148,7 @@
     <string name="photos_quality_smaller">kleiner</string>
     <string name="photos_quality_better">besser</string>
     <string name="photos_keep_gps">Standort (GPS) behalten</string>
-    <string name="photos_keep_gps_hint">Aufnahmedatum und Kameradaten bleiben immer erhalten</string>
+    <string name="photos_keep_gps_hint">Gilt für Fotos und Videos; Aufnahmedatum und Kameradaten bleiben immer erhalten</string>
     <string name="videos_subtitle">Werden neu kodiert – das dauert und braucht Akku</string>
     <string name="videos_max_resolution">Maximale Auflösung</string>
     <string name="videos_hevc_hint">Etwa halb so groß bei gleicher Qualität; spielt auf aktuellen Geräten problemlos</string>
@@ -192,11 +192,13 @@
     <string name="drive_new_volume_title">Neues Speichermedium erkannt</string>
     <string name="drive_pick_on">Backup-Ordner auf %s wählen</string>
     <string name="drive_not_connected">Das Speichermedium mit dem Backup-Ordner ist nicht verbunden. Bitte einstecken – die App findet ihn automatisch.</string>
-    <string name="drive_connect_hint">Schließe einen USB-Stick oder eine SD-Karte an und wähle einen Ordner für die Sicherung dieses Smartphones.</string>
-    <string name="drive_tip">Tipp: Lege auf dem Medium einen Ordner an (z. B. „Backup Handy“) und wähle ihn. Wählst du einen Ordner, der Backup-Ordner mehrerer Smartphones enthält, findet die App den passenden selbst.</string>
+    <string name="drive_connect_hint">Schließe einen USB-Stick oder eine SD-Karte an oder wähle einen Ordner einer Cloud-App (z. B. Nextcloud, Round Sync, WebDAV).</string>
+    <string name="drive_tip">Tipp: Lege einen Ordner für Sicherungen an (z. B. „Backup Handy“) und wähle ihn. Cloud-Apps erscheinen im Menü der Ordnerauswahl, sofern sie den Android-Ordnerzugriff unterstützen.</string>
     <string name="drive_pick">Ordner wählen</string>
     <string name="drive_pick_other">Anderen Ordner wählen</string>
     <string name="drive_pick_other_backup">Anderen Backup-Ordner wählen</string>
+    <string name="drive_cloud_default">Cloud-Speicher</string>
+    <string name="drive_cloud_space_unknown">Cloud-/Netzwerk-Ordner (freier Speicher vom Anbieter nicht gemeldet)</string>
     <string name="drive_free_unknown">Freier Speicher: unbekannt</string>
     <string name="drive_free">%s frei</string>
     <string name="drive_of_total">von %s</string>

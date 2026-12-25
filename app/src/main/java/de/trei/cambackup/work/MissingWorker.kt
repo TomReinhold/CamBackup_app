@@ -3,6 +3,7 @@ package de.trei.cambackup.work
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -21,10 +22,12 @@ import de.trei.cambackup.backup.MissingDecisions
 import de.trei.cambackup.backup.MissingRunner
 import de.trei.cambackup.backup.MissingStore
 import de.trei.cambackup.backup.MissingSummary
+import de.trei.cambackup.storage.DriveRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import de.trei.cambackup.util.fileCount
+import de.trei.cambackup.util.msg
 import de.trei.cambackup.util.toMsg
 import de.trei.cambackup.util.L10n
 
@@ -52,12 +55,21 @@ class MissingWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         var last = 0L
         val summary = try {
             BackupRunner.lock.withLock {
-                MissingRunner(applicationContext).apply(decisions) { done, total, name ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (!isStopped && now - last >= 500) {
-                        last = now
-                        setProgressAsync(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_NAME to name))
-                        notifications.notify(Notifications.ID_PROGRESS, foregroundInfo(L10n.str(R.string.notif_n_of_total, done + 1, total), done * 100 / total.coerceAtLeast(1)).notification)
+                EjectWatcher(applicationContext, DriveRepository(applicationContext).volumeIdOf(Uri.parse(decisions.deviceFolder))).use { eject ->
+                    val abortReason = {
+                        when {
+                            eject.ejecting -> msg(R.string.abort_ejecting)
+                            isStopped -> msg(R.string.abort_cancelled)
+                            else -> null
+                        }
+                    }
+                    MissingRunner(applicationContext).apply(decisions, abortReason) { done, total, name ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (!isStopped && now - last >= 500) {
+                            last = now
+                            setProgressAsync(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_NAME to name))
+                            notifications.notify(Notifications.ID_PROGRESS, foregroundInfo(L10n.str(R.string.notif_n_of_total, done + 1, total), done * 100 / total.coerceAtLeast(1)).notification)
+                        }
                     }
                 }
             }

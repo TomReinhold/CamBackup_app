@@ -44,8 +44,17 @@ fun fileListCsv(entries: Collection<IndexEntry>, zone: ZoneId = ZoneId.systemDef
 }
 
 private fun StringBuilder.appendRow(vararg fields: String) {
-    fields.joinTo(this, ";") { f ->
+    fields.joinTo(this, ";") { raw ->
+        val f = sanitizeCsvField(raw)
         if (f.any { it == ';' || it == '"' || it == '\n' || it == '\r' }) "\"" + f.replace("\"", "\"\"") + "\"" else f
     }
     append("\r\n")
+}
+
+/** Verhindert, dass Excel/Calc Dateinamen mit führenden Formelzeichen als Formel ausführt (CSV Injection). */
+private fun sanitizeCsvField(value: String): String {
+    if (value.isEmpty()) return value
+    val firstNonSpace = value.firstOrNull { it != ' ' }
+    val startsLikeFormula = value[0] in "=+-@\t\r" || (firstNonSpace != null && firstNonSpace in "=+-@\t\r")
+    return if (startsLikeFormula) "'$value" else value
 }

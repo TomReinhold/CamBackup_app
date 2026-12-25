@@ -231,7 +231,7 @@ fun RestorePanel(folderUri: String, onFinished: () -> Unit, vm: RestoreViewModel
                         if (s.total > 0) stringResource(R.string.restore_progress, minOf(s.done + 1, s.total), s.total)
                         else stringResource(R.string.restore_starting),
                 )
-                HazardProgressBar(if (s.total > 0) s.done.toFloat() / s.total else null, Modifier.fillMaxWidth())
+                HazardProgressBar(if (s.total > 0) s.done.toFloat() / s.total else null, Modifier.fillMaxWidth(), running = !paused)
                 Banner(stringResource(R.string.dont_unplug))
                 JobControls(paused, vm::setPaused, vm::cancel)
             }

@@ -45,12 +45,24 @@ import de.trei.cambackup.util.fileCount
 import de.trei.cambackup.util.formatBytes
 import de.trei.cambackup.util.formatRemaining
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
+import de.trei.cambackup.ui.components.TelemetryStrip
+
 /** Planung, Fortschritt und Ergebnis des Backups für den erkannten Geräteordner. */
 @Composable
 fun BackupPanel(
     folderUri: String,
     onBackupFinished: () -> Unit,
     onNext: (() -> Unit)? = null,
+    iconParallaxPx: Float = 0f,
     vm: BackupViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -86,101 +98,122 @@ fun BackupPanel(
         if (needsAsk) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else vm.start(folderUri)
     }
 
+    val isRunningActive = (state is BackupState.Running && !backupPaused) || (state is BackupState.ApplyingMissing && !missingPaused)
+
     FeatureCard(
         icon = R.drawable.ic_step_backup,
         title = stringResource(R.string.backup_title),
         subtitle = stringResource(R.string.backup_subtitle),
+        stepCode = "01 // BACKUP",
+        statusBadge = if (isRunningActive) "SHA-256 ●" else "SHA-256",
+        running = isRunningActive,
+        iconParallaxPx = iconParallaxPx,
     ) {
         if (state !is BackupState.Running && state !is BackupState.ApplyingMissing) {
             result?.let { ResultView(it) }
             missingResult?.let { MissingResultView(it) }
         }
-        when (val s = state) {
-            BackupState.Preparing -> {
-                Text(stringResource(R.string.backup_comparing), style = MaterialTheme.typography.bodyMedium)
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                // Dauert nur Sekunden – Pausieren lohnt nicht, Abbrechen schon
-                JobControls(paused = false, onPause = null, onCancel = vm::cancelPrepare)
-            }
+        AnimatedContent(
+            targetState = state,
+            contentKey = { it::class },
+            transitionSpec = {
+                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.97f, animationSpec = tween(260, easing = FastOutSlowInEasing)))
+                    .togetherWith(fadeOut(tween(180, easing = FastOutSlowInEasing)))
+                    .using(SizeTransform(clip = false))
+            },
+            label = "backupState",
+        ) { s ->
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (s) {
+                    BackupState.Preparing -> {
+                        Text(stringResource(R.string.backup_comparing), style = MaterialTheme.typography.bodyMedium)
+                        HazardProgressBar(null, Modifier.fillMaxWidth(), running = true)
+                        // Dauert nur Sekunden – Pausieren lohnt nicht, Abbrechen schon
+                        JobControls(paused = false, onPause = null, onCancel = vm::cancelPrepare)
+                    }
 
-            BackupState.Cancelled -> {
-                Text(stringResource(R.string.backup_compare_cancelled), style = MaterialTheme.typography.bodyMedium)
-                Button(onClick = { vm.prepare(folderUri) }) { Text(stringResource(R.string.backup_compare_again)) }
-            }
+                    BackupState.Cancelled -> {
+                        Text(stringResource(R.string.backup_compare_cancelled), style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { vm.prepare(folderUri) }) { Text(stringResource(R.string.backup_compare_again)) }
+                    }
 
-            is BackupState.Ready -> {
-                if (s.missing.isNotEmpty()) {
-                    var showMissing by rememberSaveable { mutableStateOf(false) }
-                    MissingBanner(s.missing) { showMissing = true }
-                    if (showMissing) {
-                        MissingDialog(
-                            missing = s.missing,
-                            thumbnails = s.missingUris,
-                            onDismiss = { showMissing = false },
-                            onApply = { actions ->
-                                showMissing = false
-                                vm.applyMissing(folderUri, actions)
+                    is BackupState.Ready -> {
+                        if (s.missing.isNotEmpty()) {
+                            var showMissing by rememberSaveable { mutableStateOf(false) }
+                            MissingBanner(s.missing) { showMissing = true }
+                            if (showMissing) {
+                                MissingDialog(
+                                    missing = s.missing,
+                                    thumbnails = s.missingUris,
+                                    onDismiss = { showMissing = false },
+                                    onApply = { actions ->
+                                        showMissing = false
+                                        vm.applyMissing(folderUri, actions)
+                                    },
+                                )
+                            }
+                        }
+                        PlanView(
+                            s.plan, s.space,
+                            resume = result?.abortReason != null,
+                            showDone = result?.isComplete != true,
+                            onStart = start,
+                        )
+                        if (!s.plan.hasWork && onNext != null) {
+                            StickerButton(stringResource(R.string.action_next_free_up), onNext, Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    is BackupState.ApplyingMissing -> {
+                        Text(
+                            when {
+                                missingPaused -> stringResource(R.string.paused_prefix) +
+                                    stringResource(R.string.missing_progress, minOf(s.done + 1, s.total), s.total)
+                                s.total > 0 -> stringResource(R.string.missing_progress, minOf(s.done + 1, s.total), s.total)
+                                else -> stringResource(R.string.missing_starting)
                             },
                         )
+                        HazardProgressBar(if (s.total > 0) s.done.toFloat() / s.total else null, Modifier.fillMaxWidth(), running = !missingPaused)
+                        JobControls(missingPaused, vm::setMissingPaused, vm::cancelMissing)
+                    }
+
+                    is BackupState.Running -> {
+                        val p = s.progress
+                        if (backupPaused) {
+                            Text(stringResource(R.string.paused), style = MaterialTheme.typography.titleSmall)
+                        }
+                        if (p != null && p.moving) {
+                            Text(stringResource(R.string.backup_moving_progress, minOf(p.fileIndex + 1, p.fileCount), p.fileCount))
+                            HazardProgressBar(if (p.fileCount > 0) p.fileIndex.toFloat() / p.fileCount else 0f, Modifier.fillMaxWidth(), running = !backupPaused)
+                        } else if (p == null || p.bytesTotal == 0L) {
+                            Text(stringResource(R.string.backup_starting))
+                            HazardProgressBar(null, Modifier.fillMaxWidth(), running = !backupPaused)
+                        } else {
+                            val fraction = (p.bytesDone.toFloat() / p.bytesTotal).coerceIn(0f, 1f)
+                            JobRing(
+                                fraction = fraction,
+                                caption = if (p.remainingSeconds >= 0) formatRemaining(p.remainingSeconds) else stringResource(R.string.backup_eta_pending),
+                                running = !backupPaused,
+                                badge = "SHA-256 ✓",
+                            )
+                            TelemetryStrip(
+                                left = "${minOf(p.fileIndex + 1, p.fileCount)} / ${p.fileCount}",
+                                right = "${formatBytes(p.bytesDone / 2)} / ${formatBytes(p.bytesTotal / 2)}",
+                            )
+                        }
+                        Banner(
+                            stringResource(R.string.backup_running_info),
+                            title = stringResource(R.string.dont_unplug),
+                        )
+                        JobControls(backupPaused, vm::setBackupPaused, vm::cancel)
+                    }
+
+                    is BackupState.Error -> {
+                        Banner(stringResource(R.string.error_prefix, s.message), BannerTone.ERROR)
+                        Button(onClick = { vm.prepare(folderUri) }) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
-                PlanView(
-                    s.plan, s.space,
-                    resume = result?.abortReason != null,
-                    showDone = result?.isComplete != true,
-                    onStart = start,
-                )
-                if (!s.plan.hasWork && onNext != null) {
-                    StickerButton(stringResource(R.string.action_next_free_up), onNext, Modifier.fillMaxWidth())
-                }
-            }
-
-            is BackupState.ApplyingMissing -> {
-                Text(
-                    when {
-                        missingPaused -> stringResource(R.string.paused_prefix) +
-                            stringResource(R.string.missing_progress, minOf(s.done + 1, s.total), s.total)
-                        s.total > 0 -> stringResource(R.string.missing_progress, minOf(s.done + 1, s.total), s.total)
-                        else -> stringResource(R.string.missing_starting)
-                    },
-                )
-                HazardProgressBar(if (s.total > 0) s.done.toFloat() / s.total else null, Modifier.fillMaxWidth())
-                JobControls(missingPaused, vm::setMissingPaused, vm::cancelMissing)
-            }
-
-            is BackupState.Running -> {
-                val p = s.progress
-                if (backupPaused) {
-                    Text(stringResource(R.string.paused), style = MaterialTheme.typography.titleSmall)
-                }
-                if (p != null && p.moving) {
-                    Text(stringResource(R.string.backup_moving_progress, minOf(p.fileIndex + 1, p.fileCount), p.fileCount))
-                    HazardProgressBar(if (p.fileCount > 0) p.fileIndex.toFloat() / p.fileCount else 0f, Modifier.fillMaxWidth())
-                } else if (p == null || p.bytesTotal == 0L) {
-                    Text(stringResource(R.string.backup_starting))
-                    HazardProgressBar(null, Modifier.fillMaxWidth())
-                } else {
-                    val fraction = (p.bytesDone.toFloat() / p.bytesTotal).coerceIn(0f, 1f)
-                    JobRing(
-                        fraction,
-                        if (p.remainingSeconds >= 0) formatRemaining(p.remainingSeconds) else stringResource(R.string.backup_eta_pending),
-                    )
-                    Text(stringResource(R.string.backup_file_progress, minOf(p.fileIndex + 1, p.fileCount), p.fileCount))
-                    Text(
-                        stringResource(R.string.backup_bytes_progress, formatBytes(p.bytesDone / 2), formatBytes(p.bytesTotal / 2)),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Banner(
-                    stringResource(R.string.backup_running_info),
-                    title = stringResource(R.string.dont_unplug),
-                )
-                JobControls(backupPaused, vm::setBackupPaused, vm::cancel)
-            }
-
-            is BackupState.Error -> {
-                Banner(stringResource(R.string.error_prefix, s.message), BannerTone.ERROR)
-                Button(onClick = { vm.prepare(folderUri) }) { Text(stringResource(R.string.action_retry)) }
             }
         }
     }

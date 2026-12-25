@@ -4,6 +4,7 @@ import de.trei.cambackup.util.formatRemaining
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.work.CoroutineWorker
@@ -20,10 +21,12 @@ import de.trei.cambackup.freeup.FreeUpProgress
 import de.trei.cambackup.freeup.FreeUpRunner
 import de.trei.cambackup.freeup.FreeUpStore
 import de.trei.cambackup.freeup.FreeUpSummary
+import de.trei.cambackup.storage.DriveRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import de.trei.cambackup.util.fileCount
+import de.trei.cambackup.util.msg
 import de.trei.cambackup.util.toMsg
 import de.trei.cambackup.util.L10n
 import de.trei.cambackup.R
@@ -55,6 +58,7 @@ class FreeUpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result {
         JobControl.setPaused(JobControl.FREE_UP, false)
+        val folder = inputData.getString(KEY_FOLDER) ?: return Result.failure()
         runCatching { setForeground(foregroundInfo(null)) }.onFailure { Log.w(TAG, "Vordergrunddienst nicht möglich", it) }
         var lastPublish = 0L
         val publish = { p: FreeUpProgress ->
@@ -67,7 +71,16 @@ class FreeUpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         val summary = try {
             BackupRunner.lock.withLock {
-                runner.run(inputData.getString(KEY_FOLDER)!!, replacing, publish)
+                EjectWatcher(applicationContext, DriveRepository(applicationContext).volumeIdOf(Uri.parse(folder))).use { eject ->
+                    val abortReason = {
+                        when {
+                            eject.ejecting -> msg(R.string.abort_ejecting)
+                            isStopped -> msg(R.string.abort_cancelled)
+                            else -> null
+                        }
+                    }
+                    runner.run(folder, replacing, abortReason, publish)
+                }
             }
         } catch (e: CancellationException) {
             throw e
