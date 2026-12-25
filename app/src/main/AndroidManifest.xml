@@ -19,10 +19,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Namen von Cloud-/Netzwerk-Dokumentenanbietern (SAF) ermitteln (Android 11+ Paket-Sichtbarkeit) -->
+    <!-- Direkte Cloud-Backups (Google Drive, OneDrive, Dropbox, WebDAV) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Namen von Cloud-/Netzwerk-Dokumentenanbietern (SAF) und Custom Tabs (Android 11+ Paket-Sichtbarkeit) -->
     <queries>
         <intent>
             <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
     </queries>
 
@@ -42,6 +49,30 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Empfängt OAuth-2.0-Redirects für OneDrive, Dropbox und Google Drive -->
+        <activity
+            android:name=".cloud.CloudOAuthCallbackActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="cambackup"
+                    android:host="oauth" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="${gdriveRedirectScheme}"
+                    android:path="/oauth2redirect" />
             </intent-filter>
         </activity>
 

@@ -14,6 +14,22 @@ private const val BUFFER_SIZE = 1 shl 20
 suspend fun copyWithSha256(input: InputStream, output: OutputStream, onBytes: (Long) -> Unit = {}): StreamResult =
     digestStream(input, output, onBytes)
 
+/** Synchrone Variante für blockierende OutputStream-Callbacks (z. B. StorageNode/Cloud-Uploads). */
+fun copyWithSha256Sync(input: InputStream, output: OutputStream, onBytes: (Long) -> Unit = {}): StreamResult {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(BUFFER_SIZE)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+        output.write(buffer, 0, n)
+        total += n
+        onBytes(total)
+    }
+    return StreamResult(digest.digest().toHex(), total)
+}
+
 /** Berechnet die SHA-256 von [input]. */
 suspend fun sha256(input: InputStream, onBytes: (Long) -> Unit = {}): StreamResult =
     digestStream(input, null, onBytes)

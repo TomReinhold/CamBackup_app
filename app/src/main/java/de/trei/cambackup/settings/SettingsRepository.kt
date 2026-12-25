@@ -26,11 +26,18 @@ class SettingsRepository(context: Context) {
     suspend fun current(): CompressionSettings = settings.first()
 
     suspend fun update(transform: (CompressionSettings) -> CompressionSettings) {
-        store.edit { prefs -> write(prefs, transform(fromPreferences(prefs))) }
+        var enabled = false
+        store.edit { prefs ->
+            val next = transform(fromPreferences(prefs))
+            enabled = next.cloudStorageEnabled
+            write(prefs, next)
+        }
+        de.trei.cambackup.cloud.CloudNetworkGate.setEnabled(enabled)
     }
 
     suspend fun reset() {
         store.edit { it.clear() }
+        de.trei.cambackup.cloud.CloudNetworkGate.setEnabled(false)
     }
 
     private fun fromPreferences(p: Preferences): CompressionSettings {
@@ -48,6 +55,7 @@ class SettingsRepository(context: Context) {
             folderLayout = p[LAYOUT]?.let { runCatching { FolderLayout.valueOf(it) }.getOrNull() } ?: d.folderLayout,
             dryRun = p[DRY_RUN] ?: d.dryRun,
             mediaFolders = p[FOLDERS]?.takeIf { it.isNotEmpty() } ?: d.mediaFolders,
+            cloudStorageEnabled = p[CLOUD_ENABLED] ?: d.cloudStorageEnabled,
         )
     }
 
@@ -71,6 +79,7 @@ class SettingsRepository(context: Context) {
         p[LAYOUT] = s.folderLayout.name
         p[DRY_RUN] = s.dryRun
         p[FOLDERS] = s.mediaFolders
+        p[CLOUD_ENABLED] = s.cloudStorageEnabled
     }
 
     private companion object {
@@ -86,5 +95,6 @@ class SettingsRepository(context: Context) {
         val LAYOUT = stringPreferencesKey("folder_layout")
         val DRY_RUN = booleanPreferencesKey("dry_run")
         val FOLDERS = stringSetPreferencesKey("media_folders")
+        val CLOUD_ENABLED = booleanPreferencesKey("cloud_storage_enabled")
     }
 }

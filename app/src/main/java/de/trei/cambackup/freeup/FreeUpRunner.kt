@@ -7,7 +7,6 @@ import android.os.SystemClock
 import de.trei.cambackup.work.JobControl
 import android.content.Context
 import android.net.Uri
-import androidx.documentfile.provider.DocumentFile
 import de.trei.cambackup.backup.sha256
 import de.trei.cambackup.compress.ImageShrinker
 import de.trei.cambackup.compress.ShrinkResult
@@ -21,9 +20,11 @@ import de.trei.cambackup.media.MediaScanner
 import de.trei.cambackup.media.originalUri
 import de.trei.cambackup.settings.SettingsRepository
 import de.trei.cambackup.storage.DeviceRegistry
-import de.trei.cambackup.storage.DirCache
 import de.trei.cambackup.storage.DriveRepository
 import de.trei.cambackup.storage.SafIo
+import de.trei.cambackup.storage.StorageDirCache
+import de.trei.cambackup.storage.StorageIo
+import de.trei.cambackup.storage.StorageNode
 import de.trei.cambackup.R
 import de.trei.cambackup.util.AppError
 import de.trei.cambackup.util.L10n
@@ -66,12 +67,12 @@ class FreeUpRunner(private val context: Context) {
     private val images = ImageShrinker(context)
     private val videos = VideoShrinker(context)
 
-    private class Opened(val deviceDir: DocumentFile, val index: BackupIndex)
+    private class Opened(val deviceDir: StorageNode, val index: BackupIndex)
 
     private suspend fun open(folderUri: String): Opened = withContext(Dispatchers.IO) {
         val deviceDir = drives.requireFolder(folderUri)
-        val metadata = deviceDir.findFile(DeviceRegistry.METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
-        Opened(deviceDir, BackupIndex.open(io, metadata))
+        val metadata = deviceDir.findChild(DeviceRegistry.METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
+        Opened(deviceDir, BackupIndex.open(metadata))
     }
 
     /** Überblick für die Oberfläche (ohne Hash-Prüfung, schnell). */
@@ -100,7 +101,7 @@ class FreeUpRunner(private val context: Context) {
         val opened = open(folderName)
         // Nur was alt genug ist – so zählt der Fortschritt dieselben Dateien wie die Übersicht
         val candidates = compressTargets(overviewFor(scanner.scan(s.mediaFolders), opened.index.state, s).candidates, s.minAgeDays, System.currentTimeMillis())
-        val dirs = DirCache(opened.deviceDir)
+        val dirs = StorageDirCache(opened.deviceDir)
         val cache = IndexCache.get(context)
         val now = System.currentTimeMillis()
         images.clearCache()
@@ -253,9 +254,9 @@ class FreeUpRunner(private val context: Context) {
         withContext(NonCancellable + Dispatchers.IO) {
             changes.forEach { opened.index.record(it) }
             opened.index.compact()
-            val metadata = opened.deviceDir.findFile(DeviceRegistry.METADATA_DIR)
+            val metadata = opened.deviceDir.findChild(DeviceRegistry.METADATA_DIR)
             val text = if (keep) "excluded from compression" else "allowed for compression again"
-            metadata?.let { runCatching { io.appendText(it, "backup_log.txt", "${Instant.now()}  ${changes.size} $text\n") } }
+            metadata?.let { runCatching { StorageIo.appendText(it, "backup_log.txt", "${Instant.now()}  ${changes.size} $text\n") } }
             IndexCache.get(context).update(opened.index.state)
         }
         return changes.size
@@ -266,20 +267,20 @@ class FreeUpRunner(private val context: Context) {
      * 1. Die Sicherung auf dem Medium liegt vollständig und bitgenau (SHA-256) vor.
      * 2. Die Originaldatei auf dem Smartphone wurde während der Komprimierung nicht verändert.
      */
-    private suspend fun verifyBeforeReplace(p: PendingReplacement, entry: IndexEntry, dirs: DirCache, stop: () -> Msg?) {
+    private suspend fun verifyBeforeReplace(p: PendingReplacement, entry: IndexEntry, dirs: StorageDirCache, stop: () -> Msg?) {
         val backup = backupFile(dirs, entry) ?: throw AppError(R.string.err_backup_missing)
-        if (backup.length() != entry.originalSize) throw AppError(R.string.err_backup_incomplete)
-        if (hashDocument(backup, stop) != entry.originalSha256) throw AppError(R.string.err_original_damaged)
+        if (backup.length != entry.originalSize) throw AppError(R.string.err_backup_incomplete)
+        if (hashNode(backup, stop) != entry.originalSha256) throw AppError(R.string.err_original_damaged)
         val uri = Uri.parse(p.uri)
         if (hashOf(uri, stop) != entry.originalSha256) throw AppError(R.string.err_changed_while_compressing)
     }
 
-    private suspend fun replaceOne(p: PendingReplacement, index: BackupIndex, dirs: DirCache) {
+    private suspend fun replaceOne(p: PendingReplacement, index: BackupIndex, dirs: StorageDirCache) {
         val uri = Uri.parse(p.uri)
         val entry = index.state.forPhonePath(p.phonePath).lastOrNull { it.originalSha256 == p.originalSha256 }
             ?: throw AppError(R.string.err_no_index_entry)
         val backup = backupFile(dirs, entry) ?: throw AppError(R.string.err_backup_missing)
-        if (backup.length() != entry.originalSize) throw AppError(R.string.err_backup_incomplete)
+        if (backup.length != entry.originalSize) throw AppError(R.string.err_backup_incomplete)
         val currentSize = resolver.openAssetFileDescriptor(originalUri(uri), "r")?.use { it.length } ?: -1
         if (currentSize != p.originalSize) throw AppError(R.string.err_changed_while_compressing)
         val newFile = File(p.newFile)
@@ -303,9 +304,9 @@ class FreeUpRunner(private val context: Context) {
     }
 
     /** Spielt das Original vom Medium zurück auf das Smartphone. */
-    private suspend fun restoreOriginal(uri: Uri, p: PendingReplacement, backup: DocumentFile, index: BackupIndex, entry: IndexEntry) {
+    private suspend fun restoreOriginal(uri: Uri, p: PendingReplacement, backup: StorageNode, index: BackupIndex, entry: IndexEntry) {
         io.writeSynced(uri, p.displayName) { out ->
-            (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_backup_unreadable)).use { it.copyTo(out, 1 shl 20) }
+            (backup.openInputStream() ?: throw AppError(R.string.err_backup_unreadable)).use { it.copyTo(out, 1 shl 20) }
         }
         if (hashOf(uri) != entry.originalSha256) {
             throw AppError(R.string.err_restore_failed_warning, entry.backupPath)
@@ -314,15 +315,15 @@ class FreeUpRunner(private val context: Context) {
     }
 
     /** Protokolliert das Ersetzen in Metadata/backup_log.txt – nachvollziehbar auch am PC. */
-    private fun appendLog(deviceDir: DocumentFile, replaced: Int, saved: Long, failures: List<Pair<String, Msg>>, abort: Msg?) {
-        val metadata = deviceDir.findFile(DeviceRegistry.METADATA_DIR) ?: return
+    private fun appendLog(deviceDir: StorageNode, replaced: Int, saved: Long, failures: List<Pair<String, Msg>>, abort: Msg?) {
+        val metadata = deviceDir.findChild(DeviceRegistry.METADATA_DIR) ?: return
         val line = buildString {
             append("${Instant.now()}  Replaced: $replaced compressed on the phone (${formatBytesEn(saved)} freed), ${failures.size} errors")
             abort?.let { append(" – aborted: ${it.en}") }
             append("\n")
             failures.forEach { (name, reason) -> append("    Error: $name: ${reason.en}\n") }
         }
-        runCatching { io.appendText(metadata, "backup_log.txt", line) }
+        runCatching { StorageIo.appendText(metadata, "backup_log.txt", line) }
     }
 
     private suspend fun hashOf(uri: Uri, stop: () -> Msg? = { null }): String =
@@ -332,21 +333,21 @@ class FreeUpRunner(private val context: Context) {
             }
         }
 
-    private suspend fun hashDocument(file: DocumentFile, stop: () -> Msg? = { null }): String =
+    private suspend fun hashNode(file: StorageNode, stop: () -> Msg? = { null }): String =
         withContext(Dispatchers.IO) {
-            (resolver.openInputStream(file.uri) ?: throw AppError(R.string.err_backup_unreadable)).use {
+            (file.openInputStream() ?: throw AppError(R.string.err_backup_unreadable)).use {
                 sha256(it) { stop()?.let { reason -> throw Aborted(reason) } }.sha256
             }
         }
 
-    private fun backupFile(dirs: DirCache, entry: IndexEntry): DocumentFile? {
+    private fun backupFile(dirs: StorageDirCache, entry: IndexEntry): StorageNode? {
         val sub = entry.backupPath.substringBeforeLast('/', "")
         val name = entry.backupPath.substringAfterLast('/')
         return dirs.files(sub)[name]
     }
 
-    private fun backupPresent(dirs: DirCache, entry: IndexEntry): Boolean =
-        backupFile(dirs, entry)?.length() == entry.originalSize
+    private fun backupPresent(dirs: StorageDirCache, entry: IndexEntry): Boolean =
+        backupFile(dirs, entry)?.length == entry.originalSize
 
     private class Aborted(val reason: Msg) : Exception(reason.en)
 

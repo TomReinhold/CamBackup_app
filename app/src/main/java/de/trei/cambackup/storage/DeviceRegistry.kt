@@ -1,20 +1,15 @@
 package de.trei.cambackup.storage
 
 import android.content.Context
-import androidx.documentfile.provider.DocumentFile
+import de.trei.cambackup.R
 import de.trei.cambackup.index.BackupIndex
+import de.trei.cambackup.util.AppError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.time.Instant
-import de.trei.cambackup.util.toMsg
-import de.trei.cambackup.util.msg
-import de.trei.cambackup.util.L10n
-import de.trei.cambackup.util.AppError
-import de.trei.cambackup.R
 
 /** Ein Backup-Ordner samt seiner device.json. */
-data class BackupFolder(val dir: DocumentFile, val record: DeviceRecord)
+data class BackupFolder(val dir: StorageNode, val record: DeviceRecord)
 
 /** Ergebnis der Prüfung eines vom Nutzer gewählten Ordners. */
 sealed interface FolderCheck {
@@ -30,7 +25,7 @@ sealed interface FolderCheck {
      * Kein Backup-Ordner und kein passender Unterordner. [isEmpty]: hier kann direkt eingerichtet werden;
      * [otherDevices]: Unterordner anderer Smartphones (dann besser einen eigenen Unterordner anlegen).
      */
-    data class Unused(val dir: DocumentFile, val isEmpty: Boolean, val otherDevices: List<BackupFolder>, val existingNames: Set<String>) : FolderCheck
+    data class Unused(val dir: StorageNode, val isEmpty: Boolean, val otherDevices: List<BackupFolder>, val existingNames: Set<String>) : FolderCheck
 }
 
 /**
@@ -39,15 +34,13 @@ sealed interface FolderCheck {
  */
 class DeviceRegistry(private val context: Context, private val appVersion: String) {
 
-    private val io = SafIo(context.contentResolver)
-
     /** device.json eines Ordners, oder null, wenn er kein Backup-Ordner ist. */
-    suspend fun read(dir: DocumentFile): DeviceRecord? = withContext(Dispatchers.IO) {
-        dir.findFile(METADATA_DIR)?.let(::readRecordOrNull)
+    suspend fun read(dir: StorageNode): DeviceRecord? = withContext(Dispatchers.IO) {
+        dir.findChild(METADATA_DIR)?.let(::readRecordOrNull)
     }
 
     /** Prüft einen gewählten Ordner – und ggf. seine direkten Unterordner – auf Zugehörigkeit. */
-    suspend fun check(dir: DocumentFile, identity: LocalIdentity): FolderCheck = withContext(Dispatchers.IO) {
+    suspend fun check(dir: StorageNode, identity: LocalIdentity): FolderCheck = withContext(Dispatchers.IO) {
         read(dir)?.let { record ->
             val folder = BackupFolder(dir, record)
             return@withContext when (relationOf(identity, record)) {
@@ -56,9 +49,8 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
                 DeviceRelation.OTHER -> FolderCheck.Foreign(record)
             }
         }
-        val children = dir.listFiles()
+        val children = dir.listChildren()
         val subfolders = children.filter { it.isDirectory }.mapNotNull { child -> read(child)?.let { BackupFolder(child, it) } }
-        // Eindeutig eigener Unterordner vor einem gleichen Modell
         subfolders.firstOrNull { relationOf(identity, it.record) == DeviceRelation.SAME }
             ?.let { return@withContext FolderCheck.ContainsMatch(it, DeviceRelation.SAME) }
         subfolders.firstOrNull { relationOf(identity, it.record) == DeviceRelation.SAME_MODEL }
@@ -71,10 +63,10 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
         )
     }
 
-    /** Richtet [dir] als Backup-Ordner dieses Smartphones ein (Metadata/device.json, .nomedia). */
-    suspend fun setup(dir: DocumentFile, identity: LocalIdentity, displayName: String): BackupFolder = withContext(Dispatchers.IO) {
+    /** Richtet [dir] als Backup-Ordner dieses Smartphones ein (Metadata/device.json, .nomedia lokal). */
+    suspend fun setup(dir: StorageNode, identity: LocalIdentity, displayName: String): BackupFolder = withContext(Dispatchers.IO) {
         if (read(dir) != null) throw AppError(R.string.err_already_backup_folder)
-        val metadata = dir.findFile(METADATA_DIR) ?: dir.createDirectory(METADATA_DIR)
+        val metadata = dir.findChild(METADATA_DIR) ?: dir.createDirectory(METADATA_DIR)
             ?: throw AppError(R.string.err_create_folder, METADATA_DIR)
         val now = Instant.now().toString()
         val record = DeviceRecord(
@@ -93,9 +85,9 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
     }
 
     /** Legt in [parent] einen neuen Unterordner [folderName] an und richtet ihn ein. */
-    suspend fun createAndSetup(parent: DocumentFile, folderName: String, identity: LocalIdentity, displayName: String): BackupFolder =
+    suspend fun createAndSetup(parent: StorageNode, folderName: String, identity: LocalIdentity, displayName: String): BackupFolder =
         withContext(Dispatchers.IO) {
-            if (parent.findFile(folderName) != null) throw AppError(R.string.err_folder_exists, folderName)
+            if (parent.findChild(folderName) != null) throw AppError(R.string.err_folder_exists, folderName)
             val dir = parent.createDirectory(folderName) ?: throw AppError(R.string.err_create_folder, folderName)
             setup(dir, identity, displayName)
         }
@@ -105,7 +97,7 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
      * aktualisiert lastSeenAt. Die bisherige UUID wird in previousUuids aufbewahrt.
      */
     suspend fun claim(folder: BackupFolder, identity: LocalIdentity): BackupFolder = withContext(Dispatchers.IO) {
-        val metadata = folder.dir.findFile(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
+        val metadata = folder.dir.findChild(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
         val old = folder.record
         val previous = if (old.deviceUuid != identity.deviceUuid) (old.previousUuids + old.deviceUuid).distinct() else old.previousUuids
         val updated = old.copy(
@@ -121,18 +113,13 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
         folder.copy(record = updated)
     }
 
-    /**
-     * Stellt eine leere oder beschädigte device.json wieder her. Nur für den aktiven Backup-Ordner
-     * dieses Smartphones gedacht: Die App hat ihn früher selbst eingerichtet bzw. geprüft – und der
-     * Index im Ordner Metadata belegt, dass es ein Backup-Ordner ist.
-     */
-    suspend fun repair(dir: DocumentFile, identity: LocalIdentity): BackupFolder? = withContext(Dispatchers.IO) {
-        val metadata = dir.findFile(METADATA_DIR) ?: return@withContext null
+    /** Stellt eine leere oder beschädigte device.json wieder her. */
+    suspend fun repair(dir: StorageNode, identity: LocalIdentity): BackupFolder? = withContext(Dispatchers.IO) {
+        val metadata = dir.findChild(METADATA_DIR) ?: return@withContext null
         if (readRecordOrNull(metadata) != null) return@withContext null
-        if (metadata.findFile(BackupIndex.INDEX_FILE) == null && metadata.findFile(BackupIndex.JOURNAL_FILE) == null) return@withContext null
+        if (metadata.findChild(BackupIndex.INDEX_FILE) == null && metadata.findChild(BackupIndex.JOURNAL_FILE) == null) return@withContext null
         val now = Instant.now().toString()
-        // Zeitpunkt der letzten Sicherung lässt sich aus dem Index ablesen
-        val lastBackup = runCatching { BackupIndex.open(io, metadata).state.entries.maxOfOrNull { it.backedUpAt } }.getOrNull()
+        val lastBackup = runCatching { BackupIndex.open(metadata).state.entries.maxOfOrNull { it.backedUpAt } }.getOrNull()
         val record = DeviceRecord(
             deviceUuid = identity.deviceUuid,
             androidId = identity.androidId,
@@ -145,46 +132,41 @@ class DeviceRegistry(private val context: Context, private val appVersion: Strin
             appVersion = appVersion,
         )
         writeRecord(metadata, record)
-        runCatching { io.appendText(metadata, "backup_log.txt", "$now  $DEVICE_FILE was damaged and has been recreated\n") }
+        runCatching { StorageIo.appendText(metadata, "backup_log.txt", "$now  $DEVICE_FILE was damaged and has been recreated\n") }
         BackupFolder(dir, record)
     }
 
     /** Ändert den in device.json gespeicherten Namen des Smartphones. */
-    suspend fun rename(dir: DocumentFile, displayName: String) = withContext(Dispatchers.IO) {
-        val metadata = dir.findFile(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
+    suspend fun rename(dir: StorageNode, displayName: String) = withContext(Dispatchers.IO) {
+        val metadata = dir.findChild(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
         val record = read(dir) ?: throw AppError(R.string.err_device_file_missing, DEVICE_FILE)
         writeRecord(metadata, record.copy(displayName = displayName))
     }
 
     /**
-     * Legt ".nomedia" im Backup-Ordner an: Android indiziert die Sicherungskopien dann nicht, sonst
-     * erschienen sie bei eingestecktem Medium doppelt in Galerie-Apps.
+     * Legt ".nomedia" auf lokalen Datenträgern an (Cloud-Ordner werden von Android MediaStore nicht indiziert).
      */
-    fun ensureNoMedia(deviceDir: DocumentFile) {
-        if (deviceDir.findFile(NO_MEDIA) == null) runCatching { deviceDir.createFile(SafIo.OCTET_STREAM, NO_MEDIA) }
+    fun ensureNoMedia(deviceDir: StorageNode) {
+        if (!deviceDir.isLocalBlockStorage) return
+        if (deviceDir.findChild(NO_MEDIA) == null) runCatching { deviceDir.createFile(NO_MEDIA) }
     }
 
     /** Trägt den Zeitpunkt der letzten erfolgreichen Sicherung in device.json ein. */
-    suspend fun markBackup(deviceDir: DocumentFile, at: Instant) = withContext(Dispatchers.IO) {
-        val metadata = deviceDir.findFile(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
+    suspend fun markBackup(deviceDir: StorageNode, at: Instant) = withContext(Dispatchers.IO) {
+        val metadata = deviceDir.findChild(METADATA_DIR) ?: throw AppError(R.string.err_no_metadata)
         val record = readRecordOrNull(metadata) ?: throw AppError(R.string.err_device_file_broken, DEVICE_FILE)
         writeRecord(metadata, record.copy(lastBackupAt = at.toString(), lastSeenAt = at.toString()))
     }
 
-    /**
-     * Liest device.json. Ist sie leer oder beschädigt (z. B. Medium beim Schreiben abgezogen), gilt die
-     * vollständig geschriebene Zwischenkopie "device.json.tmp" aus [SafIo.replaceAtomically].
-     */
-    private fun readRecordOrNull(metadataDir: DocumentFile): DeviceRecord? =
+    private fun readRecordOrNull(metadataDir: StorageNode): DeviceRecord? =
         listOf(DEVICE_FILE, "$DEVICE_FILE.tmp").firstNotNullOfOrNull { name ->
-            metadataDir.findFile(name)?.let { file ->
-                runCatching { metadataJson.decodeFromString(DeviceRecord.serializer(), io.readText(file)) }.getOrNull()
+            metadataDir.findChild(name)?.let { file ->
+                runCatching { metadataJson.decodeFromString(DeviceRecord.serializer(), StorageIo.readText(file)) }.getOrNull()
             }
         }
 
-    /** Schreibt device.json atomar und per fsync – nie eine halb geschriebene oder leere Datei. */
-    private fun writeRecord(metadataDir: DocumentFile, record: DeviceRecord) {
-        io.replaceAtomically(metadataDir, DEVICE_FILE, metadataJson.encodeToString(DeviceRecord.serializer(), record))
+    private fun writeRecord(metadataDir: StorageNode, record: DeviceRecord) {
+        StorageIo.replaceAtomically(metadataDir, DEVICE_FILE, metadataJson.encodeToString(DeviceRecord.serializer(), record))
     }
 
     companion object {

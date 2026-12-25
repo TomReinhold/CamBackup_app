@@ -18,9 +18,8 @@ sealed interface DetectResult {
 }
 
 /**
- * Findet den Backup-Ordner dieses Smartphones automatisch. Android erlaubt nur den Blick in Ordner,
- * die der Nutzer einmal freigegeben hat – diese werden durchsucht (der Ordner selbst und seine
- * Unterordner). Ein unbekanntes Medium muss einmal per Ordnerauswahl freigegeben werden.
+ * Findet den Backup-Ordner dieses Smartphones automatisch (aktiver USB-/Cloud-Ordner oder
+ * zuvor freigegebene SAF-Ordner auf eingesteckten Datenträgern).
  */
 class DriveDetector(private val context: Context) {
 
@@ -35,11 +34,11 @@ class DriveDetector(private val context: Context) {
             if (record != null && relationOf(identity, record) == DeviceRelation.SAME) {
                 return@withContext DetectResult.Active(BackupFolder(dir, record))
             }
-            // Unser Ordner, aber device.json leer/beschädigt (z. B. Medium beim Schreiben getrennt): neu anlegen
             if (record == null) registry.repair(dir, identity)?.let { return@withContext DetectResult.Active(it) }
         }
         for (tree in drives.grantedTrees()) {
-            val dir = DocumentFile.fromTreeUri(context, tree)?.takeIf { runCatching { it.isDirectory }.getOrDefault(false) } ?: continue
+            val doc = DocumentFile.fromTreeUri(context, tree)?.takeIf { runCatching { it.isDirectory }.getOrDefault(false) } ?: continue
+            val dir = SafStorageNode(context, context.contentResolver, doc)
             val found = when (val c = registry.check(dir, identity)) {
                 is FolderCheck.Own -> c.folder
                 is FolderCheck.ContainsMatch -> c.folder.takeIf { c.relation == DeviceRelation.SAME }

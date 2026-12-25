@@ -14,9 +14,11 @@ import de.trei.cambackup.media.MediaScanner
 import de.trei.cambackup.media.originalUri
 import de.trei.cambackup.settings.SettingsRepository
 import de.trei.cambackup.storage.DeviceRegistry
-import de.trei.cambackup.storage.DirCache
 import de.trei.cambackup.storage.DriveRepository
 import de.trei.cambackup.storage.SafIo
+import de.trei.cambackup.storage.StorageDirCache
+import de.trei.cambackup.storage.StorageIo
+import de.trei.cambackup.storage.StorageNode
 import de.trei.cambackup.R
 import de.trei.cambackup.util.AppError
 import de.trei.cambackup.util.L10n
@@ -90,10 +92,10 @@ class RestoreRunner(private val context: Context) {
     private val scanner = MediaScanner(resolver)
     private val settings = SettingsRepository(context)
 
-    private suspend fun openIndex(folderUri: String): Pair<androidx.documentfile.provider.DocumentFile, BackupIndex> =
+    private suspend fun openIndex(folderUri: String): Pair<StorageNode, BackupIndex> =
         withContext(Dispatchers.IO) {
             val dir = drives.requireFolder(folderUri)
-            dir to BackupIndex.open(io, dir.findFile(DeviceRegistry.METADATA_DIR)!!)
+            dir to BackupIndex.open(dir.findChild(DeviceRegistry.METADATA_DIR)!!)
         }
 
     suspend fun overview(folderUri: String): RestoreOverview {
@@ -119,7 +121,7 @@ class RestoreRunner(private val context: Context) {
         if (phoneFreeBytes() < restoreSpaceNeeded(candidates)) {
             return RestoreSummary(Instant.now().toString(), 0, 0, emptyList(), L10n.str(R.string.restore_phone_full))
         }
-        val dirs = DirCache(dir)
+        val dirs = StorageDirCache(dir)
         val caller = currentCoroutineContext()
         val stop = { abortReason() ?: if (!caller.isActive) msg(R.string.abort_cancelled) else null }
 
@@ -157,7 +159,7 @@ class RestoreRunner(private val context: Context) {
                 val line = "${Instant.now()}  Originals restored: $restored (${formatBytesEn(added)} used again), ${failures.size} errors" +
                     (abort?.let { " – aborted: ${it.en}" } ?: "") + "\n" +
                     failures.joinToString("") { (name, reason) -> "    Error: $name: ${reason.en}\n" }
-                runCatching { io.appendText(dir.findFile(DeviceRegistry.METADATA_DIR)!!, "backup_log.txt", line) }
+                runCatching { StorageIo.appendText(dir.findChild(DeviceRegistry.METADATA_DIR)!!, "backup_log.txt", line) }
             }
             IndexCache.get(context).update(index.state)
             RestoreSummary(Instant.now().toString(), restored, added, failures.map { RunSummary.Failure(it.first, it.second.ui) }, abort?.ui)
@@ -166,7 +168,7 @@ class RestoreRunner(private val context: Context) {
 
     private suspend fun restoreOne(
         c: RestoreCandidate,
-        dirs: DirCache,
+        dirs: StorageDirCache,
         index: BackupIndex,
         keepOriginal: Boolean,
         stop: () -> Msg?,
@@ -174,7 +176,7 @@ class RestoreRunner(private val context: Context) {
         val entry = c.entry
         val backup = dirs.files(entry.backupPath.substringBeforeLast('/', ""))[entry.backupPath.substringAfterLast('/')]
             ?: throw AppError(R.string.err_original_missing)
-        if (backup.length() != entry.originalSize) throw AppError(R.string.err_original_incomplete)
+        if (backup.length != entry.originalSize) throw AppError(R.string.err_original_incomplete)
         val uri = c.item.uri
         // Sicherheitsregel: nur die unveränderte verkleinerte Version wird überschrieben
         if (entry.compressedSha256 != null && hashOf(uri) != entry.compressedSha256) {
@@ -187,7 +189,7 @@ class RestoreRunner(private val context: Context) {
         }
         val staged = File(context.cacheDir, "restore.tmp")
         try {
-            val copy = (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_original_unreadable)).use { input ->
+            val copy = (backup.openInputStream() ?: throw AppError(R.string.err_original_unreadable)).use { input ->
                 staged.outputStream().use { out ->
                     copyWithSha256(input, out) { stop()?.let { reason -> throw Aborted(reason) } }
                 }

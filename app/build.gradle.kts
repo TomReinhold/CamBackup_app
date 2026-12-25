@@ -11,6 +11,17 @@ plugins {
 val keystoreProps = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
+// Optionale OAuth-Client-IDs für Cloud-Anbieter (aus local.properties, nicht im Git)
+val localProps = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun propString(key: String): String = localProps.getProperty(key, "").trim().replace("\"", "\\\"")
+val gdriveClientIdRaw = localProps.getProperty("cloud.gdrive.clientId", "").trim()
+val gdriveRedirectScheme = if (gdriveClientIdRaw.endsWith(".apps.googleusercontent.com")) {
+    "com.googleusercontent.apps." + gdriveClientIdRaw.removeSuffix(".apps.googleusercontent.com")
+} else {
+    "de.trei.cambackup.gdrive"
+}
 
 android {
     namespace = "de.trei.cambackup"
@@ -25,6 +36,12 @@ android {
         versionName = "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "CLOUD_GDRIVE_CLIENT_ID", "\"${propString("cloud.gdrive.clientId")}\"")
+        buildConfigField("String", "CLOUD_GDRIVE_CLIENT_SECRET", "\"${propString("cloud.gdrive.clientSecret")}\"")
+        buildConfigField("String", "CLOUD_ONEDRIVE_CLIENT_ID", "\"${propString("cloud.onedrive.clientId")}\"")
+        buildConfigField("String", "CLOUD_DROPBOX_CLIENT_ID", "\"${propString("cloud.dropbox.clientId")}\"")
+        manifestPlaceholders["gdriveRedirectScheme"] = gdriveRedirectScheme
     }
 
     signingConfigs {
@@ -55,6 +72,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -70,6 +88,8 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.browser)
+    implementation(libs.okhttp)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.exifinterface)

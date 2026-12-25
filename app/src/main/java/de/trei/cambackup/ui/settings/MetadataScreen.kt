@@ -36,7 +36,7 @@ import de.trei.cambackup.index.EntryStatus
 import de.trei.cambackup.storage.DeviceRecord
 import de.trei.cambackup.storage.DeviceRegistry
 import de.trei.cambackup.storage.DriveRepository
-import de.trei.cambackup.storage.SafIo
+import de.trei.cambackup.storage.StorageIo
 import de.trei.cambackup.storage.metadataJson
 import de.trei.cambackup.util.L10n
 import de.trei.cambackup.util.formatBytes
@@ -78,29 +78,28 @@ fun MetadataScreen() {
             runCatching {
                 val drives = DriveRepository(context)
                 val dir = drives.openActive() ?: return@runCatching MetadataState.Unavailable(L10n.str(R.string.meta_not_connected))
-                val metadata = dir.findFile(DeviceRegistry.METADATA_DIR)
+                val metadata = dir.findChild(DeviceRegistry.METADATA_DIR)
                     ?: return@runCatching MetadataState.Unavailable(L10n.str(R.string.meta_no_folder))
-                val io = SafIo(context.contentResolver)
-                val state = BackupIndex.open(io, metadata).state
+                val state = BackupIndex.open(metadata).state
                 val entries = state.entries
                 val info = drives.info(dir.uri)
-                val deviceJson = metadata.findFile(DeviceRegistry.DEVICE_FILE)?.let(io::readText)
+                val deviceJson = metadata.findChild(DeviceRegistry.DEVICE_FILE)?.let(StorageIo::readText)
                 MetadataState.Ready(
                     MetadataInfo(
                         folder = info.volumeLabel + if (info.path.isNotEmpty()) " / ${info.path}" else "",
-                        files = metadata.listFiles().map { (it.name ?: "?") to it.length() }.sortedBy { it.first },
+                        files = metadata.listChildren().map { (it.name ?: "?") to it.length }.sortedBy { it.first },
                         deviceJson = deviceJson,
                         device = deviceJson?.let { runCatching { metadataJson.decodeFromString(DeviceRecord.serializer(), it) }.getOrNull() },
-                        indexUpdatedAt = metadata.findFile(BackupIndex.INDEX_FILE)?.let { f ->
-                            runCatching { metadataJson.decodeFromString(BackupIndexFile.serializer(), io.readText(f)).updatedAt }.getOrNull()
+                        indexUpdatedAt = metadata.findChild(BackupIndex.INDEX_FILE)?.let { f ->
+                            runCatching { metadataJson.decodeFromString(BackupIndexFile.serializer(), StorageIo.readText(f)).updatedAt }.getOrNull()
                         },
                         entries = entries.size,
                         verified = entries.count { it.status == EntryStatus.VERIFIED },
                         compressed = entries.count { it.status == EntryStatus.COMPRESSED },
                         kept = entries.count { it.keepOriginal },
                         originalBytes = entries.sumOf { it.originalSize },
-                        journalLines = metadata.findFile(BackupIndex.JOURNAL_FILE)?.let { io.readText(it).lines().count(String::isNotBlank) } ?: 0,
-                        log = metadata.findFile("backup_log.txt")?.let { io.readText(it).lines().filter(String::isNotBlank).takeLast(200).reversed() }.orEmpty(),
+                        journalLines = metadata.findChild(BackupIndex.JOURNAL_FILE)?.let { StorageIo.readText(it).lines().count(String::isNotBlank) } ?: 0,
+                        log = metadata.findChild("backup_log.txt")?.let { StorageIo.readText(it).lines().filter(String::isNotBlank).takeLast(200).reversed() }.orEmpty(),
                     ),
                 )
             }.getOrElse { MetadataState.Unavailable(it.toMsg().ui) }

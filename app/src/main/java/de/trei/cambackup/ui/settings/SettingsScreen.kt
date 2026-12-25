@@ -195,6 +195,7 @@ private fun SettingsHome(
             R.drawable.ic_usb, stringResource(R.string.settings_storage),
             stringResource(layoutLabel(s.folderLayout)) +
                 if (s.separateFolders) stringResource(R.string.settings_per_folder_suffix) else "",
+            badge = if (s.cloudStorageEnabled) stringResource(R.string.settings_cloud_badge) else null,
         ) { open(SettingsPage.STORAGE) }
     }
 
@@ -736,6 +737,24 @@ private fun StorageSettings(s: CompressionSettings, update: Update) {
         FolderPreview(s.folderLayout, s.separateFolders)
         Hint(
             stringResource(R.string.storage_hint_folders),
+        )
+    }
+
+    SettingsSection(
+        stringResource(R.string.settings_cloud_title),
+        stringResource(R.string.settings_cloud_subtitle),
+    ) {
+        SwitchSetting(
+            title = stringResource(R.string.settings_cloud_enable_title),
+            description = stringResource(R.string.settings_cloud_enable_desc),
+            checked = s.cloudStorageEnabled,
+            onChange = { v -> update { it.copy(cloudStorageEnabled = v) } },
+        )
+        Hint(
+            stringResource(
+                if (s.cloudStorageEnabled) R.string.settings_cloud_active_note
+                else R.string.settings_cloud_inactive_note,
+            ),
         )
     }
 }

@@ -80,9 +80,16 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val pick by vm.pick.collectAsStateWithLifecycle()
+    val cloudFlow by vm.cloudFlow.collectAsStateWithLifecycle()
+    val cloudAccounts by vm.cloudAccounts.collectAsStateWithLifecycle()
+    val cloudEnabled by vm.cloudStorageEnabled.collectAsStateWithLifecycle()
     val autoFound by vm.autoFound.collectAsStateWithLifecycle()
     val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), vm::onTreePicked)
     var expanded by rememberSaveable { mutableStateOf(false) }
+
+    val openFolderPicker = {
+        if (cloudEnabled) vm.openStoragePicker() else pickTree.launch(null)
+    }
 
     val ready = state as? DriveState.Ready
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -131,7 +138,7 @@ fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(onClick = { pickTree.launch(null) }) {
+                    OutlinedButton(onClick = openFolderPicker) {
                         Text(stringResource(if (volume == null) R.string.drive_pick else R.string.drive_pick_other))
                     }
                 }
@@ -140,19 +147,29 @@ fun DriveSection(modifier: Modifier = Modifier, vm: DriveViewModel = viewModel()
                     Banner(stringResource(R.string.error_prefix, s.message), BannerTone.ERROR)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = vm::refresh) { Text(stringResource(R.string.action_retry)) }
-                        OutlinedButton(onClick = { pickTree.launch(null) }) { Text(stringResource(R.string.drive_pick_other)) }
+                        OutlinedButton(onClick = openFolderPicker) { Text(stringResource(R.string.drive_pick_other)) }
                     }
                 }
 
                 is DriveState.Ready -> if (expanded) {
                     DriveDetails(s.info)
                     PhoneRow(s.record, onRename = vm::rename)
-                    TextButton(onClick = { pickTree.launch(null) }) { Text(stringResource(R.string.drive_pick_other_backup)) }
+                    TextButton(onClick = openFolderPicker) { Text(stringResource(R.string.drive_pick_other_backup)) }
                 }
             }
         }
     }
 
+    if (cloudEnabled) {
+        cloudFlow?.let { flow ->
+            CloudFlowHost(
+                flow = flow,
+                accounts = cloudAccounts,
+                vm = vm,
+                onLaunchSaf = { pickTree.launch(null) },
+            )
+        }
+    }
     pick?.let { PickDialogs(it, vm) }
 }
 

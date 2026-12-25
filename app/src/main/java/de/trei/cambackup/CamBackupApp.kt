@@ -14,6 +14,7 @@ class CamBackupApp : Application() {
     override fun onCreate() {
         super.onCreate()
         L10n.init(this)
+        de.trei.cambackup.cloud.CloudNetworkGate.init(this)
         Notifications.createChannels(this)
     }
 }

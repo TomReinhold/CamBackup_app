@@ -3,15 +3,16 @@ package de.trei.cambackup.backup
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
-import de.trei.cambackup.storage.DirCache
-import androidx.documentfile.provider.DocumentFile
+import de.trei.cambackup.cloud.CloudUri
+import de.trei.cambackup.storage.StorageDirCache
+import de.trei.cambackup.storage.StorageIo
+import de.trei.cambackup.storage.StorageNode
 import de.trei.cambackup.index.BackupIndex
 import de.trei.cambackup.index.IndexCache
 import de.trei.cambackup.media.MediaScanner
 import de.trei.cambackup.settings.SettingsRepository
 import de.trei.cambackup.storage.DeviceRegistry
 import de.trei.cambackup.storage.DriveRepository
-import de.trei.cambackup.storage.SafIo
 import de.trei.cambackup.util.formatBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -33,14 +34,13 @@ import de.trei.cambackup.util.toMsg
 class BackupRunner(private val context: Context) {
 
     private val drives = DriveRepository(context)
-    private val io = SafIo(context.contentResolver)
     private val scanner = MediaScanner(context.contentResolver)
     private val engine = BackupEngine(context)
     private val settings = SettingsRepository(context)
     private val registry = DeviceRegistry(context, DeviceRegistry.appVersion(context))
 
     class Prepared internal constructor(
-        internal val deviceDir: DocumentFile,
+        internal val deviceDir: StorageNode,
         internal val index: BackupIndex,
         val plan: BackupPlan,
         val space: SpaceCheck,
@@ -54,15 +54,15 @@ class BackupRunner(private val context: Context) {
     /** Lädt Index und Mediendateien und berechnet, was zu sichern ist. */
     suspend fun prepare(folderUri: String): Prepared {
         val deviceDir = withContext(Dispatchers.IO) { drives.requireFolder(folderUri) }
-        val metadata = withContext(Dispatchers.IO) { deviceDir.findFile(DeviceRegistry.METADATA_DIR) }
+        val metadata = withContext(Dispatchers.IO) { deviceDir.findChild(DeviceRegistry.METADATA_DIR) }
             ?: throw AppError(R.string.err_no_metadata)
-        val index = BackupIndex.open(io, metadata)
+        val index = BackupIndex.open(metadata)
         withContext(Dispatchers.IO) { flushPendingLog(deviceDir, metadata) }
         IndexCache.get(context).update(index.state)
         // Reste abgebrochener Läufe vor der Platzprüfung entfernen
         engine.cleanupStaging(deviceDir)
         withContext(Dispatchers.IO) { registry.ensureNoMedia(deviceDir) }
-        val info = drives.info(deviceDir.uri)
+        val info = withContext(Dispatchers.IO) { drives.info(deviceDir.uri) }
         val folders = settings.current().mediaFolders
         val items = scanner.scan(folders)
         val s = settings.current()
@@ -73,9 +73,13 @@ class BackupRunner(private val context: Context) {
             currentLayout = detectLayout(index.state),
         )
         val missing = findMissing(items, index.state, folders)
-        val uris = withContext(Dispatchers.IO) {
-            val dirs = DirCache(deviceDir)
-            missing.mapNotNull { m -> MissingRunner.backupFile(dirs, m.latest)?.let { m.phonePath to it.uri } }.toMap()
+        val uris = if (CloudUri.isCloudUri(deviceDir.uri)) {
+            emptyMap()
+        } else {
+            withContext(Dispatchers.IO) {
+                val dirs = StorageDirCache(deviceDir)
+                missing.mapNotNull { m -> MissingRunner.backupFile(dirs, m.latest)?.let { m.phonePath to it.uri } }.toMap()
+            }
         }
         return Prepared(
             deviceDir, index, plan, checkSpace(plan.bytesToCopy, info.space?.freeBytes), index.state.size,
@@ -147,17 +151,17 @@ class BackupRunner(private val context: Context) {
         engine.cleanupStaging(p.deviceDir)
         if (result.copied + result.adopted + (relocation?.moved ?: 0) > 0) registry.markBackup(p.deviceDir, now)
         val written = runCatching {
-            io.appendText(p.deviceDir.findFile(DeviceRegistry.METADATA_DIR) ?: throw AppError(R.string.err_no_metadata), LOG_FILE, line)
+            StorageIo.appendText(p.deviceDir.findChild(DeviceRegistry.METADATA_DIR) ?: throw AppError(R.string.err_no_metadata), LOG_FILE, line)
         }
         if (written.isFailure) pendingLog(p.deviceDir).appendText(line)
     }
 
     /** Protokollzeilen von Läufen, die nach dem Trennen des Mediums nicht mehr geschrieben werden konnten. */
-    private fun pendingLog(deviceDir: DocumentFile) = File(context.filesDir, "pending_log_${deviceDir.uri.toString().hashCode()}.txt")
+    private fun pendingLog(deviceDir: StorageNode) = File(context.filesDir, "pending_log_${deviceDir.uri.toString().hashCode()}.txt")
 
-    private fun flushPendingLog(deviceDir: DocumentFile, metadata: DocumentFile) {
+    private fun flushPendingLog(deviceDir: StorageNode, metadata: StorageNode) {
         val pending = pendingLog(deviceDir).takeIf { it.exists() } ?: return
-        runCatching { io.appendText(metadata, LOG_FILE, pending.readText()) }.onSuccess { pending.delete() }
+        runCatching { StorageIo.appendText(metadata, LOG_FILE, pending.readText()) }.onSuccess { pending.delete() }
     }
 
     private fun logLine(now: Instant, result: BackupResult, relocation: RelocationResult?) = buildString {

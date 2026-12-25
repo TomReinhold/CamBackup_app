@@ -34,6 +34,8 @@ data class CompressionSettings(
     val dryRun: Boolean = true,
     /** Zu sichernde Ordner (RELATIVE_PATH, z. B. "DCIM/Camera/"). Mindestens einer. */
     val mediaFolders: Set<String> = setOf(DEFAULT_FOLDER),
+    /** Opt-in: Schaltet Cloud-Auswahlmenü und ausgehende Netzwerkverbindungen frei (Standard: aus). */
+    val cloudStorageEnabled: Boolean = false,
 ) {
     /** Bei mehreren Ordnern bekommt jeder auf dem Medium einen eigenen Unterordner. */
     val separateFolders: Boolean get() = mediaFolders.size > 1

@@ -4,7 +4,6 @@ import de.trei.cambackup.work.JobControl
 import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
-import androidx.documentfile.provider.DocumentFile
 import de.trei.cambackup.freeup.asVerifiedOnly
 import de.trei.cambackup.index.BackupIndex
 import de.trei.cambackup.index.IndexCache
@@ -13,9 +12,11 @@ import de.trei.cambackup.media.MediaScanner
 import de.trei.cambackup.media.originalUri
 import de.trei.cambackup.settings.SettingsRepository
 import de.trei.cambackup.storage.DeviceRegistry
-import de.trei.cambackup.storage.DirCache
 import de.trei.cambackup.storage.DriveRepository
 import de.trei.cambackup.storage.SafIo
+import de.trei.cambackup.storage.StorageDirCache
+import de.trei.cambackup.storage.StorageIo
+import de.trei.cambackup.storage.StorageNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -93,14 +94,14 @@ class MissingRunner(private val context: Context) {
         onProgress: (done: Int, total: Int, name: String) -> Unit,
     ): MissingSummary {
         val deviceDir = withContext(Dispatchers.IO) { drives.requireFolder(decisions.deviceFolder) }
-        val metadata = withContext(Dispatchers.IO) { deviceDir.findFile(DeviceRegistry.METADATA_DIR) }
+        val metadata = withContext(Dispatchers.IO) { deviceDir.findChild(DeviceRegistry.METADATA_DIR) }
             ?: throw AppError(R.string.err_no_metadata)
-        val index = BackupIndex.open(io, metadata)
+        val index = BackupIndex.open(metadata)
         val folders = settings.current().mediaFolders
         // Erneut prüfen: nur was jetzt noch fehlt, wird behandelt (eine wieder aufgetauchte Datei
         // darf ihre Sicherung keinesfalls verlieren)
         val missing = findMissing(scanner.scan(folders), index.state, folders).associateBy { it.phonePath }
-        val dirs = DirCache(deviceDir)
+        val dirs = StorageDirCache(deviceDir)
         val caller = currentCoroutineContext()
         val stop = { abortReason() ?: if (!caller.isActive) msg(R.string.abort_cancelled) else null }
 
@@ -152,7 +153,7 @@ class MissingRunner(private val context: Context) {
                 val line = "${Instant.now()}  Deleted files: $restored restored, $deleted deleted from the backup, " +
                     "${failures.size} errors${abort?.let { " – aborted: ${it.en}" } ?: ""}\n" +
                     failures.joinToString("") { (name, reason) -> "    Error: $name: ${reason.en}\n" }
-                runCatching { io.appendText(metadata, "backup_log.txt", line) }
+                runCatching { StorageIo.appendText(metadata, "backup_log.txt", line) }
             }
             IndexCache.get(context).update(index.state)
             MissingSummary(Instant.now().toString(), restored, deleted, failures.map { RunSummary.Failure(it.first, it.second.ui) }, abort?.ui)
@@ -160,7 +161,7 @@ class MissingRunner(private val context: Context) {
     }
 
     /** Kopiert das Original zurück in seinen Ordner auf dem Smartphone. */
-    private suspend fun restore(entry: IndexEntry, dirs: DirCache, index: BackupIndex, stop: () -> Msg?) {
+    private suspend fun restore(entry: IndexEntry, dirs: StorageDirCache, index: BackupIndex, stop: () -> Msg?) {
         val backup = backupFile(dirs, entry) ?: throw AppError(R.string.err_backup_missing)
         val isVideo = entry.mimeType.startsWith("video/")
         val values = ContentValues().apply {
@@ -175,7 +176,7 @@ class MissingRunner(private val context: Context) {
             ?: throw AppError(R.string.err_create_on_phone)
         try {
             io.writeSynced(uri, entry.phonePath) { out ->
-                (resolver.openInputStream(backup.uri) ?: throw AppError(R.string.err_backup_unreadable)).use {
+                (backup.openInputStream() ?: throw AppError(R.string.err_backup_unreadable)).use {
                     copyWithSha256(it, out) { stop()?.let { reason -> throw Aborted(reason) } }
                 }
             }
@@ -198,7 +199,7 @@ class MissingRunner(private val context: Context) {
 
     companion object {
         /** Sicherungsdatei eines Eintrags auf dem Medium (auch für Vorschaubilder in der Oberfläche). */
-        fun backupFile(dirs: DirCache, entry: IndexEntry): DocumentFile? =
+        fun backupFile(dirs: StorageDirCache, entry: IndexEntry): StorageNode? =
             dirs.files(entry.backupPath.substringBeforeLast('/', ""))[entry.backupPath.substringAfterLast('/')]
     }
 }
