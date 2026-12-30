@@ -33,6 +33,7 @@ private object ThumbnailCache : LruCache<String, ImageBitmap>((Runtime.getRuntim
  * Vorschaubild eines MediaStore-Eintrags in [sizePx] (über ContentResolver.loadThumbnail – nutzt
  * die vom System bereits erzeugten Vorschauen und ist dadurch schnell).
  */
+@android.annotation.SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 fun MediaThumbnail(
     uri: Uri,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Englisch: Standardsprache (auch für alle Systemsprachen außer Deutsch). Deutsch: values-de -->
 <resources>
-    <string name="app_name">CamBackup</string>
+    <string name="app_name" translatable="false">CamBackup</string>
 
     <!-- Allgemein -->
     <plurals name="file_count">
